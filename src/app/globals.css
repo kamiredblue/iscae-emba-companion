@@ -1,0 +1,79 @@
+:root {
+  color-scheme: light;
+  --background: #f5f7fa;
+  --foreground: #0c1a3a;
+  --muted: #5a687d;
+  --accent: #d4ad4e;
+  --border: #dde4ed;
+}
+
+* { box-sizing: border-box; border: 0 solid currentColor; }
+body { margin: 0; color: var(--foreground); background: var(--background); font-family: "Inter Variable", Inter, Arial, sans-serif; line-height: 1.45; }
+p, h1, h2, h3 { margin: 0; }
+button, input, textarea, select { font: inherit; }
+button { margin: 0; text-align: inherit; background: transparent; color: inherit; cursor: pointer; }
+a { color: inherit; }
+img { display: block; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px solid #aa8120; outline-offset: 3px; }
+.prototype-page { width: 100%; }
+.figma-screen { position: relative; max-width: 1440px; margin: 0 auto; }
+.figma-screen > div { min-height: inherit; width: 100% !important; height: auto !important; }
+.figma-screen [data-prototype-main] { position: relative !important; left: auto !important; top: auto !important; padding-bottom: 56px; overflow: visible !important; }
+.figma-screen [data-main-left="80"] { margin-left: 80px; width: calc(100% - 160px) !important; }
+.figma-screen [data-main-left="292"] { margin-left: 292px; width: calc(100% - 344px) !important; }
+.figma-screen [data-main-left="20"] { margin-left: 20px; width: calc(100% - 40px) !important; }
+.figma-screen [data-main-top="144"] { padding-top: 144px; }
+.figma-screen [data-main-top="80"] { padding-top: 80px; }
+.figma-screen [data-main-top="112"] { padding-top: 112px; }
+.figma-screen [data-prototype-main] > * { max-width: 100% !important; }
+.figma-screen [data-prototype-main] div { max-width: 100%; }
+.figma-screen [data-name^="En-tête"] { width: 100% !important; }
+.figma-screen [data-name^="Navigation •"] { height: calc(100% - 88px) !important; }
+.prototype-input { background: transparent; color: inherit; display: block; padding: 0; min-width: 0; max-width: 100%; resize: vertical; border-radius: 2px; }
+.prototype-input[readonly] { cursor: default; }
+.cover-page { background: #0c1a3a; }
+.mobile-version { display: none; max-width: 390px; }
+.mobile-frame { max-width: 390px; }
+.demo-controls { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: center; padding: 18px 24px; border-top: 1px solid var(--border); background: white; font-size: 12px; color: var(--muted); }
+.demo-controls button, .demo-controls a { text-underline-offset: 4px; }
+.demo-controls a:hover, .demo-controls button:hover { color: var(--foreground); text-decoration: underline; }
+.demo-notice { position: fixed; z-index: 50; bottom: 24px; right: 24px; display: flex; gap: 20px; align-items: start; padding: 20px; max-width: min(520px, calc(100% - 48px)); border: 1px solid #d4ad4e; border-radius: 8px; background: #fcf5e4; box-shadow: 0 8px 32px #0c1a3a24; font-size: 14px; }
+.demo-notice button { font-size: 24px; line-height: 1; }
+.demo-dialog::backdrop { background: #0c1a3a80; }
+.demo-dialog { display: none; flex-direction: column; gap: 20px; width: min(calc(100% - 48px), 480px); padding: 32px; border-radius: 8px; background: white; color: var(--foreground); }
+.demo-dialog[open] { display: flex; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.demo-dialog h2 { font-size: 22px; }
+.demo-dialog p { color: var(--muted); font-size: 14px; }
+.demo-dialog button, .demo-link { display: inline-flex; padding: 12px 16px; border: 1px solid var(--border); border-radius: 6px; justify-content: center; font-weight: 600; font-size: 14px; text-decoration: none; }
+.demo-dialog button:first-of-type { background: var(--foreground); color: white; }
+.screen-catalogue, .import-status { width: min(1100px, calc(100% - 48px)); margin: 0 auto; padding: 48px 0; }
+.screen-catalogue h1, .import-status h1 { margin: 24px 0; font-size: clamp(24px, 5vw, 36px); }
+.screen-catalogue p, .import-status p { margin: 16px 0; color: var(--muted); }
+.screen-catalogue ul { list-style: none; padding: 0; margin: 32px 0; }
+.screen-catalogue li { display: grid; grid-template-columns: 1fr 140px 80px; gap: 20px; padding: 16px; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: white; font-size: 14px; }
+.screen-catalogue li span { color: var(--muted); font-size: 12px; }
+.import-status > a { margin-right: 24px; }
+
+@media (max-width: 1100px) {
+  .desktop-frame [data-prototype-row] { flex-wrap: wrap; }
+  .desktop-frame [data-name="Accès Executive MBA"] > div { width: 100% !important; }
+  .desktop-frame [data-name="En-tête institutionnel"] > p:nth-last-child(2) { display: none; }
+  .desktop-frame [data-name="Conversation et dossier"] > div { width: 100% !important; }
+  .desktop-frame [data-name="Trois parcours cliquables"] > div { width: 100% !important; }
+}
+
+@media (max-width: 700px) {
+  .has-mobile-version { display: none; }
+  .mobile-version { display: block; }
+  .desktop-frame [data-name^="Navigation •"] { display: none; }
+  .desktop-frame [data-main-left="292"], .desktop-frame [data-main-left="80"] { margin-left: 20px; width: calc(100% - 40px) !important; padding-top: 120px; }
+  .desktop-frame [data-prototype-row] { flex-wrap: wrap !important; }
+  .desktop-frame [data-name="En-tête institutionnel"] { gap: 12px !important; }
+  .desktop-frame [data-name="En-tête institutionnel"] > p:last-child { display: none; }
+  .desktop-frame [data-prototype-main] > [data-prototype-row] > div { max-width: 100% !important; }
+  .desktop-frame [data-name="Présentation institutionnelle"], .desktop-frame [data-name="Formulaire d’accès"] { padding: 24px !important; }
+  .screen-catalogue li { grid-template-columns: 1fr; gap: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
