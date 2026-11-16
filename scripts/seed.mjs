@@ -1,0 +1,204 @@
+import "./env.mjs";
+import { Pool } from "pg";
+import { hashPassword } from "better-auth/crypto";
+import { randomUUID } from "node:crypto";
+if (
+  process.env.DEMO_SEED_ENABLED !== "true" ||
+  process.env.NODE_ENV === "production"
+)
+  throw new Error(
+    "Jeu fictif réservé aux essais : DEMO_SEED_ENABLED=true, hors production.",
+  );
+const pool = new Pool({
+  connectionString: process.env.DATABASE_ADMIN_URL || process.env.DATABASE_URL,
+});
+const c = await pool.connect();
+try {
+  await c.query("BEGIN");
+  await c.query("SELECT pg_advisory_xact_lock(861305)");
+  const accounts = [
+    ["salma@example.test", "Salma El Amrani", "candidat"],
+    ["youssef@example.test", "Youssef Benali", "candidat"],
+    ["coordination@example.test", "Nora · Coordination EMBA", "coordination"],
+    ["admin@example.test", "Administrateur ISCAE", "admin_technique"],
+  ];
+  const ids = {};
+  const passwordHash = await hashPassword("Emba-Essai-2026!");
+  for (const [email, name, role] of accounts) {
+    let user = (await c.query('SELECT id FROM "user" WHERE email=$1', [email]))
+      .rows[0];
+    const existed = !!user;
+    if (!user) {
+      const id = randomUUID();
+      user = (
+        await c.query(
+          'INSERT INTO "user"(id,name,email,"emailVerified") VALUES($1,$2,$3,true) RETURNING id',
+          [id, name, email],
+        )
+      ).rows[0];
+      await c.query(
+        'INSERT INTO account(id,"userId","accountId","providerId",password) VALUES($1,$2::uuid,$2::text,\'credential\',$3)',
+        [randomUUID(), id, passwordHash],
+      );
+    }
+    if (role === "admin_technique" && existed) {
+      const existingAdmin = await c.query(
+        "SELECT 1 FROM compte_role WHERE compte_id=$1 AND role='admin_technique'",
+        [user.id],
+      );
+      if (!existingAdmin.rows[0])
+        throw new Error(
+          "L’adresse admin@example.test est déjà utilisée sans rôle administrateur. Aucun privilège n’a été accordé automatiquement.",
+        );
+    }
+    ids[email] = user.id;
+    await c.query("INSERT INTO compte(id) VALUES($1) ON CONFLICT DO NOTHING", [
+      user.id,
+    ]);
+    await c.query(
+      "INSERT INTO compte_role(compte_id,role) VALUES($1,$2) ON CONFLICT DO NOTHING",
+      [user.id, role],
+    );
+    if (role === "candidat")
+      await c.query(
+        "INSERT INTO candidat(compte_id) VALUES($1) ON CONFLICT DO NOTHING",
+        [user.id],
+      );
+  }
+  let campaign = (
+    await c.query("SELECT id FROM campagne WHERE code='ESSAI-M1'")
+  ).rows[0];
+  if (!campaign)
+    campaign = (
+      await c.query(
+        "INSERT INTO campagne(code,libelle,ouverture,cloture) VALUES('ESSAI-M1','Executive MBA · Campagne fictive M1',now()-interval '1 day',now()+interval '365 days') RETURNING id",
+      )
+    ).rows[0];
+  await c.query(
+    "INSERT INTO perimetre_coord(compte_id,campagne_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+    [ids["coordination@example.test"], campaign.id],
+  );
+  let form = (
+    await c.query(
+      "SELECT id FROM formulaire_version WHERE campagne_id=$1 AND numero=1",
+      [campaign.id],
+    )
+  ).rows[0];
+  if (!form) {
+    form = (
+      await c.query(
+        "INSERT INTO formulaire_version(campagne_id,numero,etat,auteur_id) VALUES($1,1,'brouillon',$2) RETURNING id",
+        [campaign.id, ids["coordination@example.test"]],
+      )
+    ).rows[0];
+    const questions = [
+      ["nom", "Nom", "Identité", "texte", true, { maxLength: 100 }],
+      ["prenom", "Prénom", "Identité", "texte", true, { maxLength: 100 }],
+      ["telephone", "Téléphone", "Identité", "texte", true, { maxLength: 40 }],
+      ["adresse", "Adresse", "Identité", "texte", false, {}],
+      ["nationalite", "Nationalité", "Identité", "texte", false, {}],
+      ["cin", "CIN", "Identité", "texte", false, { maxLength: 40 }],
+      ["naissance", "Date de naissance", "Identité", "date", false, {}],
+      ["degree", "Dernier diplôme obtenu", "Études", "texte", true, {}],
+      ["school", "Établissement", "Études", "texte", true, {}],
+      [
+        "year",
+        "Année d’obtention",
+        "Études",
+        "nombre",
+        true,
+        { min: 1950, max: 2100 },
+      ],
+      [
+        "experience",
+        "Années d’expérience professionnelle",
+        "Expérience",
+        "nombre",
+        true,
+        { min: 0, max: 60 },
+      ],
+      ["position", "Poste actuel", "Expérience", "texte", false, {}],
+      ["company", "Employeur actuel", "Expérience", "texte", false, {}],
+      [
+        "motivation",
+        "Motivation et projet professionnel",
+        "Projet",
+        "texte",
+        true,
+        { maxLength: 4000 },
+      ],
+      [
+        "exactitude",
+        "Je certifie l’exactitude des informations",
+        "Déclarations",
+        "booleen",
+        true,
+        {},
+      ],
+      [
+        "communication",
+        "Je souhaite recevoir les communications du programme",
+        "Déclarations",
+        "booleen",
+        false,
+        {},
+      ],
+    ];
+    for (const [ordre, q] of questions.entries())
+      await c.query(
+        "INSERT INTO question_version(formulaire_version_id,code,libelle,rubrique,type,obligatoire,options,ordre) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)",
+        [form.id, ...q.slice(0, 5), JSON.stringify(q[5]), ordre],
+      );
+    const categories = [
+      ["diplome", "Copie du diplôme", true],
+      ["cv", "Curriculum vitæ", true],
+      ["cin", "Copie de la CIN", false],
+      ["travail", "Attestation de travail", false],
+      ["photo", "Photo d’identité", false],
+      ["synthese", "Note de synthèse", false],
+      ["motivation", "Lettre de motivation", false],
+      ["recommandations", "Recommandations (dossier PDF)", false],
+      ["equivalence", "Équivalence éventuelle", false],
+      ["langue", "TOEFL / GMAT facultatif", false],
+    ];
+    for (const q of categories)
+      await c.query(
+        "INSERT INTO categorie_piece_version(formulaire_version_id,code,libelle,obligatoire,formats,max_octets) VALUES($1,$2,$3,$4,$5,5242880)",
+        [form.id, ...q, ["application/pdf", "image/png", "image/jpeg"]],
+      );
+    await c.query(
+      "UPDATE formulaire_version SET etat='publie',publie_le=now() WHERE id=$1",
+      [form.id],
+    );
+  }
+  const sources = [
+    [
+      "demo:pieces",
+      "CV et copie du diplôme sont obligatoires dans cette campagne fictive. Les autres catégories sont facultatives pour les essais. Formats : PDF, PNG, JPEG, 5 Mo maximum par fichier. Cette configuration ne vaut pas validation des exigences officielles ISCAE.",
+    ],
+    [
+      "demo:parcours",
+      "Connectez-vous, créez votre brouillon, renseignez les rubriques et joignez les pièces. Relisez le récapitulatif et confirmez le dépôt. La coordination instruit ensuite le dossier. Le formulaire et le chatbot simulé utilisent le même dossier.",
+    ],
+  ];
+  for (const [reference, contenu] of sources)
+    await c.query(
+      "INSERT INTO source_assistant(campagne_id,titre,reference,version,contenu,approuve,publie_le) VALUES($1,'Référentiel fictif de recette · non officiel',$2,'essai-1',$3,true,now()) ON CONFLICT(campagne_id,reference) DO NOTHING",
+      [campaign.id, reference, contenu],
+    );
+  await c.query("COMMIT");
+  console.log("Jeu fictif chargé sans effacer les dossiers existants.");
+  console.log(
+    "Comptes : salma@example.test, youssef@example.test, coordination@example.test",
+  );
+  console.log(
+    "Administration : admin@example.test (gestion des comptes et habilitations)",
+  );
+  console.log("Mot de passe fictif commun : Emba-Essai-2026!");
+} catch (e) {
+  await c.query("ROLLBACK");
+  throw e;
+} finally {
+  c.release();
+  await pool.end();
+}
