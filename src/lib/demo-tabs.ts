@@ -1,0 +1,15 @@
+export const demoTabs = [
+  { id: "18:90", label: "Accueil candidat" },
+  { id: "18:114", label: "Mon dossier" },
+  { id: "29:894", label: "Assistant" },
+  { id: "18:140", label: "Candidatures" },
+  { id: "18:150", label: "Sessions et épreuves" },
+  { id: "18:154", label: "Affectations" },
+  { id: "18:160", label: "Présences et incidents" },
+  { id: "18:170", label: "Évaluations" },
+  { id: "18:166", label: "Résultats" },
+  { id: "18:182", label: "Configuration" },
+  { id: "18:192", label: "Vues et exports" },
+  { id: "18:196", label: "Comptes et rôles" },
+  { id: "18:198", label: "Opérations et journaux" },
+];

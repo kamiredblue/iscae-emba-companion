@@ -2,7 +2,7 @@
 
 Prototype de démonstration **Next.js / React en TypeScript strict**, construit à partir du [fichier Figma ISCAE EMBA Companion](https://www.figma.com/design/Yx3tDmoZ6nNd6Ukb3TFlTt/Sans-titre?node-id=0-1), sur le socle L3 aligné sur le **L1 v0.2** et le **L2 v0.3** du 15 novembre 2026.
 
-**86 des 107 écrans et variantes ont été importés avec le plugin Figma.** Le quota du compte Figma Education a interrompu la lecture des 21 autres. Ils sont explicitement signalés dans le catalogue et dans [le rapport d’import](docs/FIGMA_IMPORT.md). Le prototype ne constitue pas une implémentation des services métier M1/M2.
+**Les 107 écrans et variantes du Figma sont importés.** Les onglets de comptes, habilitations, opérations et journaux, vues enregistrées, incidents et dossiers secondaires sont disponibles. L’assistant reprend la nouvelle présentation avec historique défilant et saisie fixe en bas. Le [rapport d’import](docs/FIGMA_IMPORT.md) décrit la couverture et les limites. Le prototype ne constitue pas une implémentation des services métier M1/M2.
 
 ## Lancer en local
 
@@ -16,6 +16,8 @@ npm run dev
 ```
 
 Ouvrir [http://localhost:3000](http://localhost:3000) pour l’accueil, [les parcours de démonstration](http://localhost:3000/demo) pour choisir un espace, ou [le catalogue complet](http://localhost:3000/demo/ecrans) pour consulter chaque écran. Arrêter le serveur avec `Ctrl+C`.
+
+Le menu **« Espaces et onglets »**, dans la barre de démonstration, donne accès aux espaces candidat, coordination, évaluation et administration. Dans « Comptes et rôles », l’onglet « Opérations et journaux » et l’enregistrement des habilitations sont reliés à leurs écrans respectifs. Les boutons « Début du fil » et « Dernier échange » parcourent l’historique du chat ; Entrée envoie le message et Maj+Entrée ajoute une ligne.
 
 Aucune variable d’environnement, base de données ou clé de service n’est nécessaire à cette étape. `.env.example` documente ce point et contient uniquement un exemple fictif, commenté, pour la future connexion PostgreSQL. Les fichiers `.env` locaux sont ignorés par Git.
 
@@ -38,7 +40,7 @@ npm run build
 
 `typecheck` génère les types de routes Next.js puis vérifie TypeScript sans produire de JavaScript. `build` produit la version de production et vérifie également les types. Les dépendances sont verrouillées dans `package-lock.json` pour que `npm ci` reproduise l’installation.
 
-Les tests couvrent la confirmation des propositions, les conditions de dépôt de démonstration, les rejeux, le maintien du formulaire quand l’assistant est désactivé, les parcours et le barème fictif.
+Les tests couvrent les 107 composants et leurs styles, les nouveaux onglets, les clarifications, la correction et la confirmation des propositions, les conditions de dépôt de démonstration, les rejeux, le maintien du formulaire quand l’assistant est désactivé, les parcours et le barème fictif. Ils ne remplacent pas une recette dans un navigateur.
 
 Pour servir la version compilée :
 
@@ -55,7 +57,7 @@ src/app/                Accueil, parcours, catalogue et routes des écrans
 src/components/prototype/ État partagé, champs et interactions de démonstration
 src/generated/figma/    Composants issus du code Figma, chargés par écran
 src/lib/                Styles Figma, navigation et règles du prototype
-src/data/               Inventaire des écrans et couverture de l’import
+src/data/               Inventaire, couverture et liaisons des valeurs du Figma
 public/figma/           Logo téléchargé depuis Figma, sans URL temporaire
 scripts/import-figma.mjs Adaptation reproductible du code fourni par le plugin
 tests/                  Tests des parcours et validations de démonstration
@@ -72,11 +74,13 @@ Le L2 prévoit ensuite une API HTTP dans Next.js sous `/api/v1`, des services m�
 
 L’interface comprend les écrans importés de candidature, les états de dossier, l’instruction, la planification, les convocations, les présences, la notation, les résultats, la configuration et l’assistant scénarisé. Les comptes et rôles sont des points d’entrée de démonstration ; ils n’authentifient personne. Les actions d’envoi et d’export sont simulées.
 
-Les réponses du formulaire et les propositions de l’assistant partagent un état en mémoire pendant la navigation. Une proposition ne modifie les réponses qu’après confirmation ; le dépôt requiert une action explicite, un diplôme et des champs renseignés. Un document local n’est pas téléversé : seul son nom est utilisé. Les mots de passe et les conversations ne sont ni persistés ni transmis. Recharger la page ou utiliser « Réinitialiser » rétablit les données fictives.
+Les réponses du formulaire et les propositions de l’assistant partagent un état en mémoire pendant la navigation. Une proposition ne modifie les réponses qu’après confirmation ; le dépôt requiert une action explicite, un diplôme et des champs renseignés. En mode assisté, les rubriques académiques et professionnelles doivent également avoir été confirmées. Les demandes d’information conservent la question de collecte en attente. Les clarifications et l’extraction des exemples sont déterministes, sans appel à un modèle. Un message annonçant un dépôt ne suffit pas à soumettre le dossier : le bouton « Confirmer le dépôt » reste nécessaire.
+
+Un document local n’est pas téléversé : seul son nom est utilisé. Les mots de passe et les conversations ne sont ni persistés ni transmis. Les rôles, périmètres, vues et incidents modifiés restent des paramètres de démonstration en mémoire. Recharger la page ou utiliser « Réinitialiser » rétablit les données fictives.
 
 Les services réels **M1/M2**, l’authentification, les autorisations côté serveur, les API, transactions, migrations PostgreSQL, pièces privées, notifications et exports restent à implémenter. Aucun fournisseur externe ni modèle IA n’est connecté. Les dates 2027/2028, seuil de fichier de 5 Mo et barèmes affichés proviennent de la maquette et sont des paramètres fictifs, à valider pour le réel. Aucune décision d’admission n’est calculée.
 
-Pour réimporter du code après réception des contextes manquants, fournir au script des fichiers JSON contenant des entrées `{ "id": "18:90", "code": "...code React get_design_context..." }` :
+Pour réimporter du code après une modification du Figma, fournir au script des fichiers JSON contenant des entrées `{ "id": "18:90", "code": "...code React get_design_context..." }` :
 
 ```sh
 node scripts/import-figma.mjs chemin/contextes-figma.json

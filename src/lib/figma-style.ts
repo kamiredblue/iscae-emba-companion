@@ -12,9 +12,12 @@ const values: Record<string, CSSProperties> = {
   "items-end": { alignItems: "flex-end" }, "items-stretch": { alignItems: "stretch" },
   "justify-center": { justifyContent: "center" }, "justify-between": { justifyContent: "space-between" },
   "justify-start": { justifyContent: "flex-start" }, "content-stretch": { alignContent: "stretch" },
+  "justify-end": { justifyContent: "flex-end" }, "self-end": { alignSelf: "flex-end" }, "self-start": { alignSelf: "flex-start" },
   "shrink-0": { flexShrink: 0 }, "grow": { flexGrow: 1 },
   "overflow-clip": { overflow: "clip" }, "overflow-hidden": { overflow: "hidden" },
   "overflow-auto": { overflow: "auto" }, "bg-white": { backgroundColor: "#fff" },
+  "overflow-x-clip": { overflowX: "clip" }, "overflow-x-hidden": { overflowX: "hidden" },
+  "overflow-y-auto": { overflowY: "auto" }, "min-h-0": { minHeight: 0 },
   "bg-transparent": { backgroundColor: "transparent" }, "text-white": { color: "#fff" },
   "text-left": { textAlign: "left" }, "text-center": { textAlign: "center" },
   "text-right": { textAlign: "right" }, "not-italic": { fontStyle: "normal" },
@@ -44,6 +47,8 @@ const properties: Record<string, string> = {
   pl: "paddingLeft", pr: "paddingRight", m: "margin", mt: "marginTop",
   mb: "marginBottom", ml: "marginLeft", mr: "marginRight", top: "top", left: "left",
   right: "right", bottom: "bottom", rounded: "borderRadius", leading: "lineHeight",
+  "rounded-tl": "borderTopLeftRadius", "rounded-tr": "borderTopRightRadius",
+  "rounded-bl": "borderBottomLeftRadius", "rounded-br": "borderBottomRightRadius",
   tracking: "letterSpacing", opacity: "opacity", flex: "flex", z: "zIndex",
 };
 

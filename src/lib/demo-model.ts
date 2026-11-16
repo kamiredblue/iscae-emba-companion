@@ -6,6 +6,11 @@ export type DemoState = {
   evaluationLocked: boolean;
   assistantEnabled: boolean;
   notes: Record<string, string>;
+  proposalKind: "academic" | "experience";
+  assistantStep: "academic" | "school" | "year" | "experience" | "pieces";
+  academicConfirmed: boolean;
+  experienceConfirmed: boolean;
+  settings: { role: string; scope: string; viewName: string; incident: string };
 };
 
 export function initialDemoState(): DemoState {
@@ -24,6 +29,8 @@ export function initialDemoState(): DemoState {
     },
     proposal: { degree: "Master en finance", school: "Université Atlas", year: "2024" },
     status: "brouillon", diploma: "", evaluationLocked: false, assistantEnabled: true, notes: {},
+    proposalKind: "academic", assistantStep: "academic", academicConfirmed: false, experienceConfirmed: false,
+    settings: { role: "Évaluateur", scope: "Session 2027 · Commission A · Oral", viewName: "Encadrement — Session 2028", incident: "Retard de 10 minutes signalé à la commission." },
   };
 }
 
@@ -49,7 +56,31 @@ export function answerKey(label: string): string | undefined {
 
 export function confirmProposal(state: DemoState, replace: boolean): DemoState {
   if (!replace || state.status !== "brouillon") return state;
-  return { ...state, answers: { ...state.answers, ...state.proposal } };
+  const keys = state.proposalKind === "experience" ? ["position", "company", "experience"] : ["degree", "school", "year"];
+  if (keys.some(key => !state.proposal[key]?.trim())) return state;
+  const confirmed = Object.fromEntries(keys.map(key => [key, state.proposal[key]]));
+  return {
+    ...state, answers: { ...state.answers, ...confirmed },
+    academicConfirmed: state.proposalKind === "academic" || state.academicConfirmed,
+    experienceConfirmed: state.proposalKind === "experience" || state.experienceConfirmed,
+    assistantStep: state.proposalKind === "academic" ? "experience" : "pieces",
+  };
+}
+
+export function submitAssistedDemo(state: DemoState): { state: DemoState; error?: string } {
+  if (state.status !== "brouillon") return { state };
+  if (!state.academicConfirmed || !state.experienceConfirmed) return { state, error: "Confirmez le parcours académique et l’expérience avant le dépôt." };
+  return submitDemo(state);
+}
+
+export function assistantReviewScreen(state: DemoState): string {
+  if (state.status !== "brouillon") return "29:2963";
+  return submitAssistedDemo(state).error ? "29:1634" : "29:1734";
+}
+
+export function resumeAssistantScreen(state: DemoState): string {
+  if (state.status !== "brouillon") return "29:2963";
+  return ({ academic: "29:1034", school: "29:1834", year: "29:1884", experience: "29:1434", pieces: state.diploma ? assistantReviewScreen(state) : "29:1534" })[state.assistantStep];
 }
 
 export function submitDemo(state: DemoState): { state: DemoState; error?: string } {

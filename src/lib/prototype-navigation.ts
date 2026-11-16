@@ -1,4 +1,4 @@
-import { nextFormScreen, normalize, type DemoState } from "./demo-model.ts";
+import { assistantReviewScreen, nextFormScreen, normalize, resumeAssistantScreen, type DemoState } from "./demo-model.ts";
 
 // Prototype destinations retain the source Figma node IDs for traceability.
 const globalRoutes: [string, string][] = [
@@ -9,6 +9,9 @@ const globalRoutes: [string, string][] = [
   ["affectations", "18:154"], ["gerer les affectations", "18:154"], ["presences et incidents", "18:160"],
   ["voir les presences", "18:160"], ["vues et exports", "18:192"], ["configuration", "18:182"],
   ["retour a la configuration", "18:182"], ["comptes et roles", "18:196"],
+  ["operations et journaux", "18:198"], ["consulter les journaux", "18:198"],
+  ["retour aux comptes", "18:196"], ["enregistrer les habilitations", "18:4376"],
+  ["enregistrer le constat", "18:4307"],
   ["candidater avec l assistant", "29:894"], ["poser une question sans connexion", "29:894"],
   ["poser une question sur les pieces", "29:1384"], ["poser une question", "29:894"],
   ["retour a la connexion", "18:92"], ["remplir le formulaire", "18:92"],
@@ -48,15 +51,27 @@ const globalRoutes: [string, string][] = [
 export function destinationFor(screen: string, text: string, surrounding: string, state: DemoState): string | undefined {
   const label = normalize(text);
   const context = normalize(surrounding);
+  const assisted = screen.startsWith("29:");
+  if (label.includes("se connecter pour candidater")) return "29:984";
+  if (label.includes("demander le tarif") || label.includes("question sur le tarif futur")) return ["29:894", "29:924", "29:954"].includes(screen) ? "29:954" : "29:2894";
+  if (label.includes("essayer une reponse incomplete")) return "29:1834";
+  if (label.includes("reprendre la question en attente") || label.includes("reprendre la conversation")) return resumeAssistantScreen(state);
+  if (label.includes("consulter ma candidature soumise")) return "29:2963";
+  if (label.includes("confirmer la correction")) return "29:1234";
+  if (label.includes("conserver les valeurs actuelles")) return "29:1334";
+  if (label.includes("completer les pieces")) return assisted ? "29:1534" : "18:124";
+  if (label.includes("modifier mon brouillon") || label.includes("ouvrir le brouillon")) return state.status === "brouillon" ? "18:118" : "18:4462";
+  if (label.includes("enregistrer le brouillon") && assisted) return "29:1934";
   if (!state.assistantEnabled && label.includes("assistant")) return state.status === "soumis" ? "18:4462" : "18:118";
   if (label.includes("demarrer le parcours")) return context.includes("instruire") ? "18:140" : context.includes("evaluer") ? "18:170" : "18:90";
   if (["tableau de bord", "suivre mon dossier", "voir le suivi du dossier", "retour au suivi"].some(value => label.includes(value))) return ({ brouillon: "18:102", soumis: "18:104", incomplet: "18:106", en_verification: "18:108", recevable: "18:110", non_recevable: "18:112" })[state.status];
-  if (label === "mon dossier" || label.includes("ouvrir le formulaire")) return state.status === "soumis" ? "18:4462" : label === "mon dossier" ? "18:114" : "18:118";
-  if (label.includes("reprendre avec l assistant")) return state.assistantEnabled ? "29:1034" : "18:114";
+  if (label === "mes pieces" && assisted) return state.status === "brouillon" ? "29:1534" : "29:2963";
+  if (label === "mon dossier" || label.includes("ouvrir le formulaire")) return state.status === "soumis" ? "18:4462" : label === "mon dossier" && !assisted ? "18:114" : "18:118";
+  if (label.includes("reprendre avec l assistant")) return state.assistantEnabled ? resumeAssistantScreen(state) : "18:114";
   if (label.includes("se connecter et continuer")) return screen === "29:984" ? "29:1034" : "29:984";
   if (label === "se connecter") return ["18:92", "18:200"].includes(screen) ? "18:102" : "18:92";
   if (label.includes("soumettre mon dossier")) return state.diploma ? "18:132" : "18:124";
-  if (label.includes("verifier ma candidature")) return state.status === "soumis" ? "18:4462" : "18:130";
+  if (label.includes("verifier ma candidature")) return assistantReviewScreen(state);
   if (label.includes("suivi et resultats") || label.includes("voir les resultats")) return state.evaluationLocked ? "18:166" : "18:164";
   if (label.includes("ouvrir la grille")) return state.evaluationLocked ? "18:178" : "18:4169";
   if (label.includes("valider mes notes")) return screen === "18:174" ? "18:174" : "18:176";
@@ -68,7 +83,8 @@ export function destinationFor(screen: string, text: string, surrounding: string
   if (label.includes("coordination") && !label.includes("contacter")) return "18:140";
   if (label === "envoyer") return ["29:894", "29:924", "29:954"].includes(screen) ? "29:924" : screen === "29:1034" ? "29:1084" : screen === "29:1434" ? "29:1484" : "29:1384";
   if (label === "confirmer" || label.includes("confirmer les informations")) return screen === "29:1484" ? "29:1534" : "29:1284";
-  if (["csv", "excel", "pdf", "telecharger"].some(value => label.includes(value))) return ["18:142", "18:146", "18:148"].includes(screen) ? "18:3942" : ["18:140", "18:4066"].includes(screen) ? "18:4004" : "18:168";
+  if (label === "corriger" && screen === "29:1484") return "29:1434";
+  if (["csv", "excel", "pdf", "telecharger"].some(value => label.includes(value))) return ["18:192", "18:194"].includes(screen) ? "18:194" : ["18:142", "18:146", "18:148"].includes(screen) ? "18:3942" : ["18:140", "18:4066"].includes(screen) ? "18:4004" : "18:168";
   if (label.includes("continuer") || label.includes("suivante")) { const next = nextFormScreen(screen); if (next) return next; }
   if (label.includes("precedente")) { const previous = nextFormScreen(screen, true); if (previous) return previous; }
   if (label.includes("annuler")) return "18:160";

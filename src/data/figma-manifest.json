@@ -495,19 +495,19 @@
     "id": "29:894",
     "name": "E01-A — Questions avant connexion",
     "width": 1440,
-    "height": 1000
+    "height": 1080
   },
   {
     "id": "29:924",
     "name": "E01-A — Pièces et source de la campagne",
     "width": 1440,
-    "height": 1058
+    "height": 1080
   },
   {
     "id": "29:954",
     "name": "E01-A — Contacter la coordination",
     "width": 1440,
-    "height": 1014
+    "height": 1080
   },
   {
     "id": "29:984",
@@ -519,126 +519,126 @@
     "id": "29:1034",
     "name": "E03-A — Candidature avec l’assistant",
     "width": 1440,
-    "height": 1000
+    "height": 1080
   },
   {
     "id": "29:1084",
     "name": "E03-A — Informations à confirmer",
     "width": 1440,
-    "height": 1016
+    "height": 1080
   },
   {
     "id": "29:1134",
     "name": "E03-A — Corriger l’année",
     "width": 1440,
-    "height": 1266
+    "height": 1080
   },
   {
     "id": "29:1184",
     "name": "E03-A — Année corrigée à 2023",
     "width": 1440,
-    "height": 1264
+    "height": 1080
   },
   {
     "id": "29:1234",
     "name": "E03-A — Proposition corrigée",
     "width": 1440,
-    "height": 1051
+    "height": 1080
   },
   {
     "id": "29:1284",
     "name": "E03-A — Confirmer le remplacement des champs",
     "width": 1440,
-    "height": 1219
+    "height": 1080
   },
   {
     "id": "29:1334",
     "name": "E03-A — Diplôme enregistré et expérience",
     "width": 1440,
-    "height": 1045
+    "height": 1080
   },
   {
     "id": "29:1384",
     "name": "E03-A — Question sur les pièces",
     "width": 1440,
-    "height": 1204
+    "height": 1080
   },
   {
     "id": "29:1434",
     "name": "E03-A — Reprendre la conversation",
     "width": 1440,
-    "height": 1045
+    "height": 1080
   },
   {
     "id": "29:1484",
     "name": "E03-A — Confirmer l’expérience professionnelle",
     "width": 1440,
-    "height": 1053
+    "height": 1080
   },
   {
     "id": "29:1534",
     "name": "E03-A — Ajouter les pièces justificatives",
     "width": 1440,
-    "height": 1045
+    "height": 1080
   },
   {
     "id": "29:1584",
     "name": "E03-A — Pièce reçue",
     "width": 1440,
-    "height": 1045
+    "height": 1080
   },
   {
     "id": "29:1634",
     "name": "E03-B — Vérifier ma candidature • Éléments manquants",
     "width": 1440,
-    "height": 1387
+    "height": 1080
   },
   {
     "id": "29:1684",
     "name": "E03-B — Dépôt bloqué par la validation",
     "width": 1440,
-    "height": 1389
+    "height": 1080
   },
   {
     "id": "29:1734",
     "name": "E03-B — Vérifier ma candidature",
     "width": 1440,
-    "height": 1387
+    "height": 1080
   },
   {
     "id": "29:1784",
     "name": "E03-B — Dépôt confirmé • Soumis",
     "width": 1440,
-    "height": 1000
+    "height": 1080
   },
   {
     "id": "29:1834",
     "name": "E03-A — Préciser l’établissement",
     "width": 1440,
-    "height": 1045
+    "height": 1080
   },
   {
     "id": "29:1884",
     "name": "E03-A — Préciser l’année",
     "width": 1440,
-    "height": 1045
+    "height": 1080
   },
   {
     "id": "29:1934",
     "name": "E02-A — Brouillon enregistré avec l’assistant",
     "width": 1440,
-    "height": 1000
+    "height": 1080
   },
   {
     "id": "29:2894",
     "name": "E03-A — Question sans réponse dans les sources",
     "width": 1440,
-    "height": 1160
+    "height": 1080
   },
   {
     "id": "29:2963",
     "name": "E03-B — Candidature soumise • Lecture seule",
     "width": 1440,
-    "height": 1259
+    "height": 1080
   }
 ]

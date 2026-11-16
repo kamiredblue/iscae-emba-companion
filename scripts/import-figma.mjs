@@ -7,6 +7,7 @@ import ts from "typescript";
 const contexts = process.argv.slice(2).flatMap(file => JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "")));
 if (!contexts.length) throw new Error("Provide the exported design-context JSON files.");
 const manifest = JSON.parse(fs.readFileSync("src/data/figma-manifest.json", "utf8"));
+const bindings = JSON.parse(fs.readFileSync("src/data/figma-bindings.json", "utf8"));
 const out = "src/generated/figma";
 fs.mkdirSync(out, { recursive: true });
 const successful = [];
@@ -37,10 +38,10 @@ for (const entry of contexts) {
         const opening = ts.isJsxElement(node) ? node.openingElement : node;
         const tag = opening.tagName.getText(source);
         if (/^[a-z]/.test(tag)) {
-          const action = tag === "a" || ((functionName === "Bouton" || functionName === "Filtre") && tag === "div") || opening.attributes.properties.some(p => ts.isJsxAttribute(p) && p.name.getText(source) === "className" && p.initializer && p.initializer.getText(source).includes("cursor-pointer"));
+          const action = tag === "a" || tag === "button" || ((functionName === "Bouton" || functionName === "Filtre") && tag === "div") || opening.attributes.properties.some(p => ts.isJsxAttribute(p) && p.name.getText(source) === "className" && p.initializer && p.initializer.getText(source).includes("cursor-pointer"));
           const fieldValue = functionName === "Champ" && ts.isJsxElement(node) && node.children.some(c => ts.isJsxExpression(c) && c.expression?.getText(source) === "valeur");
           const nextTag = fieldValue ? "PrototypeField" : action ? "button" : tag;
-          const attributes = opening.attributes.properties.filter(p => !(ts.isJsxAttribute(p) && p.name.getText(source) === "id")).map(p => {
+          const attributes = opening.attributes.properties.filter(p => !(ts.isJsxAttribute(p) && (p.name.getText(source) === "id" || (action && p.name.getText(source) === "type")))).map(p => {
             if (ts.isJsxAttribute(p) && p.name.getText(source) === "className") {
               const expression = p.initializer && ts.isJsxExpression(p.initializer) ? p.initializer.expression : p.initializer;
               return f.createJsxAttribute(f.createIdentifier("style"), f.createJsxExpression(undefined, f.createCallExpression(f.createIdentifier("figmaStyle"), undefined, [expression])));
@@ -66,7 +67,10 @@ for (const entry of contexts) {
           if (ts.isJsxSelfClosingElement(node)) return f.updateJsxSelfClosingElement(node, f.createIdentifier(nextTag), node.typeArguments, attrs);
           const children = node.children.map(child => {
             if (ts.isJsxText(child) && child.text.trim()) {
-              return f.createJsxSelfClosingElement(f.createIdentifier("PrototypeText"), undefined, f.createJsxAttributes([f.createJsxAttribute(f.createIdentifier("text"), f.createJsxExpression(undefined, f.createStringLiteral(child.text)))]));
+              const nodeId = opening.attributes.properties.find(p => ts.isJsxAttribute(p) && p.name.getText(source) === "data-node-id")?.initializer?.text;
+              const textAttributes = [f.createJsxAttribute(f.createIdentifier("text"), f.createJsxExpression(undefined, f.createStringLiteral(child.text)))];
+              if (bindings[nodeId]) textAttributes.push(f.createJsxAttribute(f.createIdentifier("binding"), f.createStringLiteral(bindings[nodeId])));
+              return f.createJsxSelfClosingElement(f.createIdentifier("PrototypeText"), undefined, f.createJsxAttributes(textAttributes));
             }
             return ts.visitNode(child, visit);
           });
@@ -93,8 +97,22 @@ for (const entry of contexts) {
 const previous = fs.existsSync("src/data/figma-import.json") ? JSON.parse(fs.readFileSync("src/data/figma-import.json", "utf8")).imported : [];
 const ids = [...new Set([...previous, ...successful])].filter(id => fs.existsSync(path.join(out, `screen-${id.replace(":", "-")}.tsx`)));
 fs.writeFileSync(path.join(out, "index.ts"), `// Generated screen imports, split into separate client chunks.\n"use client";\nimport dynamic from "next/dynamic";\n\nexport const screenComponents = {\n${ids.map(id => `  ${JSON.stringify(id)}: dynamic(() => import("./screen-${id.replace(":", "-")}")),`).join("\n")}\n};\n`);
-const report = { fileKey: "Yx3tDmoZ6nNd6Ukb3TFlTt", imported: ids, missing: manifest.filter(s => !ids.includes(s.id)).map(s => ({ id: s.id, name: s.name })), reason: "Figma Education MCP quota reached while reading remaining screens" };
+const missing = manifest.filter(screen => !ids.includes(screen.id)).map(screen => ({ id: screen.id, name: screen.name }));
+const report = { fileKey: "Yx3tDmoZ6nNd6Ukb3TFlTt", imported: ids, missing, reason: missing.length ? "Contextes Figma restant à importer" : null };
 fs.writeFileSync("src/data/figma-import.json", JSON.stringify(report, null, 2) + "\n");
-const missingRows = report.missing.map(item => `| ${item.id} | ${item.name} |`).join("\n");
-fs.writeFileSync("docs/FIGMA_IMPORT.md", `# Import du prototype Figma\n\nSource : [ISCAE EMBA Companion](https://www.figma.com/design/${report.fileKey}/Sans-titre?node-id=0-1).\n\n${ids.length} écrans sur ${manifest.length} ont été récupérés via \`get_design_context\` avec capture de référence, puis adaptés en React/TypeScript et CSS natif. Les composants correspondants sont dans \`src/generated/figma/\`. Le logo est enregistré dans \`public/figma/iscae-logo.png\`, sans URL temporaire.\n\nLe quota MCP du compte Figma Education a bloqué la lecture des écrans restants. Ils ne sont pas inventés : leur route affiche le statut de l’import, et ils sont repérés dans le catalogue \`/demo/ecrans\`.\n\n## Écrans restant à importer\n\n| Nœud Figma | Écran |\n| --- | --- |\n${missingRows}\n\n## Vérification et limites\n\nLes contrôles locaux couvrent TypeScript, la compilation, les transitions et validations du prototype, et les réponses HTTP des écrans importés. Aucun navigateur connecté n’était disponible pour vérifier le rendu visuel ou les interactions de bout en bout. La conformité visuelle finale et les écrans manquants restent donc à vérifier.\n\nLes parcours sont des simulations avec données fictives. Aucun compte, message, export, décision d’admission ou téléversement réel n’est produit. Le formulaire et l’assistant partagent les réponses confirmées dans la mémoire du navigateur ; recharger la page réinitialise les données.\n`);
-console.log(`Imported ${ids.length}/${manifest.length} screens. Remaining: ${report.missing.length}.`);
+const missingRows = missing.map(item => "| " + item.id + " | " + item.name + " |").join("\n");
+const lines = [
+  "# Import du prototype Figma", "",
+  "Source : [ISCAE EMBA Companion](https://www.figma.com/design/" + report.fileKey + "/Sans-titre?node-id=0-1).", "",
+  ids.length + " écrans sur " + manifest.length + " ont été récupérés via get_design_context avec capture de référence, puis adaptés en React/TypeScript et CSS natif. Les composants sont dans src/generated/figma/.", "",
+  "Le logo officiel est conservé dans public/figma/iscae-logo.png, sans URL temporaire. Les écrans sont accessibles depuis le catalogue /demo/ecrans.", "",
+  ...(missing.length ? ["## Écrans restant à importer", "", "| Nœud Figma | Écran |", "| --- | --- |", missingRows, ""] : ["Tous les écrans du manifeste sont importés. Aucun onglet ne renvoie vers une attente d’import.", ""]),
+  "## Navigation et démonstration", "",
+  "Les espaces candidat, coordination, évaluateur et administration sont reliés. Les onglets Comptes et rôles, Opérations et journaux, Configuration et Vues et exports sont disponibles. Les incidents et habilitations peuvent être enregistrés dans les scénarios fictifs.", "",
+  "L’assistant utilise la nouvelle interface Figma : historique défilant, boutons Début du fil / Dernier échange et saisie fixe. Les propositions, corrections et validations restent distinctes des réponses enregistrées. Les clarifications et réponses sont déterministes et simulées, sans modèle IA.", "",
+  "## Vérification et limites", "",
+  "Les contrôles locaux couvrent TypeScript, la compilation, les transitions et validations du prototype, ainsi que les réponses HTTP des écrans importés. Aucun navigateur connecté n’était disponible pour vérifier le rendu visuel ou les interactions de bout en bout ; ce contrôle reste à effectuer.", "",
+  "Les parcours utilisent des données fictives. Aucun compte, message, export, décision d’admission ou téléversement réel n’est produit. Les réponses confirmées sont partagées dans la mémoire du navigateur ; recharger la page réinitialise les données.", ""
+];
+fs.writeFileSync("docs/FIGMA_IMPORT.md", lines.join("\n"));
+console.log("Imported " + ids.length + "/" + manifest.length + " screens. Remaining: " + missing.length + ".");
