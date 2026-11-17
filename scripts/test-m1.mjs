@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
+import { fetchForTest } from "./test-http.mjs";
 const base =
   process.env.M1_TEST_BASE_URL ||
   process.env.BETTER_AUTH_URL ||
@@ -32,7 +33,7 @@ function browser() {
         h.set("Content-Type", "application/json");
         body = JSON.stringify(body);
       }
-      const response = await fetch(base + path, {
+      const response = await fetchForTest(base + path, {
         method,
         body,
         headers: h,

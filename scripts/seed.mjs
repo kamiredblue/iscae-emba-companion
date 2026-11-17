@@ -2,6 +2,7 @@ import "./env.mjs";
 import { Pool } from "pg";
 import { hashPassword } from "better-auth/crypto";
 import { randomUUID } from "node:crypto";
+import { seedM2 } from "./seed-m2.mjs";
 if (
   process.env.DEMO_SEED_ENABLED !== "true" ||
   process.env.NODE_ENV === "production"
@@ -21,6 +22,10 @@ try {
     ["youssef@example.test", "Youssef Benali", "candidat"],
     ["coordination@example.test", "Nora · Coordination EMBA", "coordination"],
     ["admin@example.test", "Administrateur ISCAE", "admin_technique"],
+    ["fonctionnel@example.test", "Lina · Administration fonctionnelle", "admin_fonctionnel"],
+    ["evaluateur@example.test", "Hicham · Évaluateur fictif", "evaluateur"],
+    ["evaluateur2@example.test", "Sara · Évaluatrice fictive", "evaluateur"],
+    ["concours@example.test", "Amal Fictive · Recette concours", "candidat"],
   ];
   const ids = {};
   const passwordHash = await hashPassword("Emba-Essai-2026!");
@@ -41,14 +46,14 @@ try {
         [randomUUID(), id, passwordHash],
       );
     }
-    if (role === "admin_technique" && existed) {
+    if (role !== "candidat" && existed) {
       const existingAdmin = await c.query(
-        "SELECT 1 FROM compte_role WHERE compte_id=$1 AND role='admin_technique'",
-        [user.id],
+        "SELECT 1 FROM compte_role WHERE compte_id=$1 AND role=$2",
+        [user.id, role],
       );
       if (!existingAdmin.rows[0])
         throw new Error(
-          "L’adresse admin@example.test est déjà utilisée sans rôle administrateur. Aucun privilège n’a été accordé automatiquement.",
+          "Une adresse de recette existe sans le rôle attendu. Aucun privilège n’a été accordé automatiquement : " + email,
         );
     }
     ids[email] = user.id;
@@ -186,6 +191,7 @@ try {
       "INSERT INTO source_assistant(campagne_id,titre,reference,version,contenu,approuve,publie_le) VALUES($1,'Référentiel fictif de recette · non officiel',$2,'essai-1',$3,true,now()) ON CONFLICT(campagne_id,reference) DO NOTHING",
       [campaign.id, reference, contenu],
     );
+  await seedM2(c, ids, campaign, form);
   await c.query("COMMIT");
   console.log("Jeu fictif chargé sans effacer les dossiers existants.");
   console.log(
@@ -195,6 +201,7 @@ try {
     "Administration : admin@example.test (gestion des comptes et habilitations)",
   );
   console.log("Mot de passe fictif commun : Emba-Essai-2026!");
+  console.log("M2 : fonctionnel@example.test, evaluateur@example.test, evaluateur2@example.test, concours@example.test (dossier recevable fictif)");
 } catch (e) {
   await c.query("ROLLBACK");
   throw e;

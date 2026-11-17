@@ -313,9 +313,10 @@ export function AdminAccounts() {
               disabled={busy}
             />
             <p className="small muted">
-              Les rôles Évaluateur et Administration fonctionnelle sont préparés
-              pour les prochaines étapes. Les dossiers et pièces restent soumis
-              aux habilitations M1.
+              Le rôle Évaluateur ouvre les évaluations affectées. Administration
+              fonctionnelle donne accès aux grilles et règles de calcul. Pour
+              organiser le concours, attribuez aussi Coordination et ses campagnes.
+              Les rôles se cumulent explicitement ; aucun accès métier n’est implicite.
             </p>
             <div className="actions">
               <button

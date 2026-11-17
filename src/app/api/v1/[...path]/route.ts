@@ -3,6 +3,7 @@ import { identity } from "@/server/auth";
 import { AppError, ensure } from "@/server/errors";
 import { answersSchema, revision, uuid } from "@/server/validation";
 import * as m1 from "@/server/m1";
+import { handleM2 } from "@/server/m2-api";
 import {
   adminCampaigns,
   createManagedAccount,
@@ -93,6 +94,8 @@ async function handle(request: Request, context: Context) {
     if (route === "campagnes/ouvertes" && method === "GET")
       return ok({ items: await m1.openCampaigns() });
     const actor = await identity(request.headers);
+    const m2Response = await handleM2(request, path, actor, json, ok);
+    if (m2Response) return m2Response;
     if (route === "me" && method === "GET") return ok(actor);
     if (route === "admin/campagnes" && method === "GET")
       return ok({ items: await adminCampaigns(actor) });
@@ -306,9 +309,31 @@ async function handle(request: Request, context: Context) {
         },
         { status: 422 },
       );
+    const sqlCode =
+      typeof error === "object" && error !== null && "code" in error
+        ? String(error.code)
+        : "";
+    if (["40001", "40P01", "23505"].includes(sqlCode))
+      return Response.json(
+        {
+          code: "CONFLIT_CONCURRENT",
+          message:
+            "Une opération concurrente a modifié ces données. Rechargez puis réessayez.",
+        },
+        { status: 409, headers: { "Cache-Control": "no-store" } },
+      );
+    if (sqlCode === "23503")
+      return Response.json(
+        {
+          code: "REFERENCE_INVALIDE",
+          message:
+            "Une référence n’est plus disponible ou appartient à un autre périmètre. Rechargez les données.",
+        },
+        { status: 422, headers: { "Cache-Control": "no-store" } },
+      );
     // Never log request bodies, answers, passwords, proposals or conversations.
     console.error(
-      "M1 request failed",
+      "Application request failed",
       error instanceof Error ? error.name : "UnknownError",
     );
     return Response.json(

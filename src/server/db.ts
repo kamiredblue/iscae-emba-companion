@@ -1,4 +1,8 @@
-import { Pool, type PoolClient, type QueryResultRow } from "pg";
+import { Pool, types, type PoolClient, type QueryResultRow } from "pg";
+
+// SQL DATE is a calendar day, not a midnight instant in the server's timezone.
+// Preserve YYYY-MM-DD so session dates never shift during JSON serialization.
+types.setTypeParser(1082, (value: string) => value);
 
 const globalDb = globalThis as unknown as { embaPool?: Pool };
 export function db() {

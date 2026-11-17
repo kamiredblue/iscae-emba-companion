@@ -1,7 +1,7 @@
 import "./env.mjs";
 import { Pool } from "pg";
 import { readdir, readFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { migrationChecksum, matchesMigration } from "./migration-checksum.mjs";
 const pool = new Pool({
   connectionString: process.env.DATABASE_ADMIN_URL || process.env.DATABASE_URL,
 });
@@ -15,13 +15,13 @@ try {
     .filter((n) => n.endsWith(".sql"))
     .sort()) {
     const sql = await readFile("db/migrations/" + nom, "utf8");
-    const hash = createHash("sha256").update(sql).digest("hex");
+    const hash = migrationChecksum(sql);
     const { rows } = await client.query(
       "SELECT empreinte FROM schema_migration WHERE nom=$1",
       [nom],
     );
     if (rows[0]) {
-      if (rows[0].empreinte !== hash)
+      if (!matchesMigration(sql, rows[0].empreinte))
         throw new Error("Migration modifiée après application : " + nom);
       continue;
     }
