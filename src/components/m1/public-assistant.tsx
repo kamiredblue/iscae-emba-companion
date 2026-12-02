@@ -14,6 +14,12 @@ export function PublicAssistant() {
   const [reply, setReply] = useState<Reply | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [provider, setProvider] = useState<"simule" | "ollama" | null>(null);
+  useEffect(() => {
+    api<{ provider: "simule" | "ollama" }>("assistant/statut")
+      .then((s) => setProvider(s.provider))
+      .catch(() => setProvider("simule"));
+  }, []);
   useEffect(() => {
     const abort = new AbortController();
     api<{ items: Campaign[] }>("campagnes/ouvertes", { signal: abort.signal })
@@ -29,10 +35,15 @@ export function PublicAssistant() {
   return (
     <section className="panel public-assistant">
       <p className="eyebrow">UNE QUESTION AVANT DE CANDIDATER ?</p>
-      <h2>Assistant simulé</h2>
+      <h2>
+        {provider === "ollama"
+          ? "Assistant de candidature"
+          : "Assistant simulé"}
+      </h2>
       <p className="muted">
-        Réponses issues du référentiel fictif publié pour les essais. Aucun
-        fournisseur IA connecté.
+        {provider === "ollama"
+          ? "Réponses rédigées par un modèle d’IA local, uniquement à partir des documents officiels publiés pour la campagne, avec leurs références. Si l’information n’y figure pas, contactez la coordination."
+          : "Réponses issues du référentiel fictif publié pour les essais. Aucun fournisseur IA connecté."}
       </p>
       <form
         onSubmit={async (e) => {
@@ -91,7 +102,12 @@ export function PublicAssistant() {
           {error}
         </p>
       )}
-      {reply && (
+      {busy && (
+        <div className="chat-bubble thinking" role="status">
+          <p>L’assistant réfléchit…</p>
+        </div>
+      )}
+      {reply && !busy && (
         <div className="chat-bubble" aria-live="polite">
           <p>{reply.answer}</p>
           {reply.sources.map((s) => (

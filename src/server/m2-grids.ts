@@ -146,7 +146,7 @@ export async function updateGrid(
       g.etat === "brouillon",
       409,
       "GRILLE_IMMUABLE",
-      "Créez une nouvelle version : cette grille est publiée.",
+      "Cette grille est publiée et ne peut plus être modifiée. Créez une nouvelle version.",
     );
     ensure(
       input.code === g.code,
@@ -196,14 +196,14 @@ export async function publishGrid(actor: Actor, id: string, revision: number) {
       g.etat === "brouillon",
       409,
       "GRILLE_IMMUABLE",
-      "Cette version n’est plus un brouillon.",
+      "Cette grille est déjà publiée.",
     );
     ensure(
       (await c.query("SELECT 1 FROM critere WHERE grille_version_id=$1", [id]))
         .rows.length,
       422,
       "GRILLE_VIDE",
-      "Ajoutez au moins un critère avant publication.",
+      "Ajoutez au moins un critère avant de publier.",
     );
     await c.query(
       "UPDATE grille_version SET etat='retire',revision=revision+1 WHERE code=$1 AND etat='publie'",

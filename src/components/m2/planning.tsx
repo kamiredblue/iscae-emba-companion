@@ -1,19 +1,29 @@
 "use client";
 import Link from "next/link";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { useActor } from "../m1/shell";
 import {
   useResource,
   useAction,
   Loading,
   Feedback,
   Field,
+  Group,
+  Help,
   Badge,
+  labels,
+  label,
   send,
   fd,
   val,
-  dateOnly,
+  dayLabel,
   dateTime,
-  localInput,
+  slotWhen,
+  fromCasablanca,
+  toCasablanca,
+  runEach,
+  dateOnly,
   type Session,
   type Plan,
   type Options,
@@ -25,875 +35,1948 @@ import {
 import { Results } from "./results";
 import { AssignmentReview } from "./review";
 
-export function Sessions() {
-  const [q, setQ] = useState("");
-  const r = useResource<{ items: Session[] }>(
-    "sessions-concours?q=" + encodeURIComponent(q),
+const STEPS = [
+  { title: "Épreuves et jurys", hint: "Quoi, et qui note" },
+  { title: "Horaires", hint: "Quand et où" },
+  { title: "Candidats", hint: "Qui passe quelle épreuve" },
+  { title: "Convocations", hint: "Prévenir les candidats" },
+  { title: "Présences", hint: "Le jour de l’épreuve" },
+  { title: "Résultats", hint: "Notes finales et export" },
+];
+
+/** Avancement calculé à partir des données de la session : rien à cocher à la main. */
+function progress(p: Plan) {
+  const noGrid = p.epreuves.find((e) => !e.grille_version_id);
+  const noSlot = p.epreuves.find(
+    (e) => !p.creneaux.some((c) => c.epreuve_id === e.id),
   );
-  const o = useResource<Options>("concours/options");
-  const a = useAction();
+  const evaluations = p.affectations.flatMap((a) => a.evaluations);
+  const validated = evaluations.filter((e) => e.etat === "validee").length;
+  const missingConvocation = p.affectations.filter(
+    (a) => !a.convocations.length,
+  ).length;
+  const missingPresence = p.affectations.filter((a) => !a.presence).length;
+  const done = [
+    p.epreuves.length > 0 && !noGrid && p.commissions.length > 0,
+    p.epreuves.length > 0 && !noSlot,
+    p.affectations.length > 0,
+    p.affectations.length > 0 && missingConvocation === 0,
+    p.affectations.length > 0 && missingPresence === 0,
+    evaluations.length > 0 &&
+      validated === evaluations.length &&
+      missingPresence === 0,
+  ];
+  let next = done.findIndex((d) => !d);
+  if (next < 0) next = 5;
+  const todo = [
+    !p.epreuves.length
+      ? "Ajoutez la première épreuve du concours (par exemple l’épreuve écrite)."
+      : noGrid
+        ? "Choisissez une grille de notation pour l’épreuve « " +
+          noGrid.libelle +
+          " »."
+        : "Créez un jury : les personnes qui vont noter les candidats.",
+    noSlot
+      ? "Indiquez le jour, l’heure et la salle de l’épreuve « " +
+        noSlot?.libelle +
+        " »."
+      : "",
+    p.candidats.length
+      ? "Inscrivez les candidats acceptés aux épreuves."
+      : "Aucun dossier n’est encore accepté (recevable) dans cette campagne. Ouvrez « Candidatures » pour déclarer des dossiers recevables.",
+    "Créez les convocations : " +
+      missingConvocation +
+      " candidat(s) n’en ont pas encore.",
+    "Le jour de l’épreuve, indiquez qui est présent ou absent (" +
+      missingPresence +
+      " restant(s)).",
+    evaluations.length && validated < evaluations.length
+      ? "Les évaluateurs ont validé " +
+        validated +
+        " évaluation(s) sur " +
+        evaluations.length +
+        ". Les résultats seront complets quand tout sera validé."
+      : "Tout est prêt : consultez puis exportez les résultats.",
+  ][next];
+  return { done, next, todo };
+}
+
+type Ctx = {
+  plan: Plan;
+  options: Options;
+  refresh: () => Promise<unknown>;
+  closed: boolean;
+  canConfigure: boolean;
+  go: (step: number) => void;
+};
+
+export function ConcoursPage({ initialSession }: { initialSession?: string }) {
+  const actor = useActor();
+  const router = useRouter();
+  const allowed = actor.roles.includes("coordination");
+  const sessions = useResource<{ items: Session[] }>(
+    allowed ? "sessions-concours" : null,
+  );
+  const options = useResource<Options>(allowed ? "concours/options" : null);
+  const [chosen, setChosen] = useState(initialSession || "");
+  const [creating, setCreating] = useState(false);
+  const items = sessions.data?.items || [];
+  const current = items.find((s) => s.id === chosen)?.id || items[0]?.id || "";
+  const choose = (id: string) => {
+    setChosen(id);
+    setCreating(false);
+    router.replace("/concours?session=" + id, { scroll: false });
+  };
   return (
     <>
       <p className="eyebrow">COORDINATION EMBA</p>
       <h1>Concours écrit et oral</h1>
-      <p>
-        Organisez les épreuves des campagnes qui vous sont confiées, à partir
-        des dossiers recevables M1.
+      <p className="lead">
+        Organisez le concours en suivant les étapes dans l’ordre. Le cadre jaune
+        vous indique toujours la prochaine chose à faire. Survolez ou touchez
+        les <span className="help-inline">?</span> pour une explication.
+      </p>
+      {!allowed && (
+        <p className="error">Cet espace est réservé à la coordination.</p>
+      )}
+      <Loading
+        loading={sessions.loading && !sessions.data}
+        error={sessions.error || options.error}
+      />
+      {sessions.data && options.data && (
+        <>
+          {items.length > 0 && (
+            <div className="session-picker">
+              <Field
+                label="Session"
+                help="Une session correspond à un concours (par exemple « Concours de janvier 2027 »). Choisissez celle que vous voulez organiser."
+              >
+                <select
+                  value={current}
+                  onChange={(e) => choose(e.target.value)}
+                >
+                  {items.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.libelle} · {s.campagne} ·{" "}
+                      {label(labels.session, s.etat)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <button
+                className="secondary"
+                onClick={() => setCreating((v) => !v)}
+              >
+                {creating ? "Annuler" : "+ Nouvelle session"}
+              </button>
+            </div>
+          )}
+          {(creating || items.length === 0) && (
+            <NewSession
+              options={options.data}
+              first={items.length === 0}
+              onCreated={async (id) => {
+                await sessions.refresh();
+                choose(id);
+              }}
+            />
+          )}
+          {current && !creating && (
+            <SessionWorkspace
+              key={current}
+              id={current}
+              options={options.data}
+              onChanged={sessions.refresh}
+              canConfigure={actor.roles.includes("admin_fonctionnel")}
+            />
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function NewSession({
+  options,
+  first,
+  onCreated,
+}: {
+  options: Options;
+  first: boolean;
+  onCreated: (id: string) => Promise<void>;
+}) {
+  const a = useAction();
+  const single = options.campagnes.length === 1;
+  return (
+    <section className="panel">
+      <h2>{first ? "Commencez par créer une session" : "Nouvelle session"}</h2>
+      <p className="muted">
+        Une session regroupe toutes les épreuves d’un même concours. Vous
+        pourrez modifier ces informations plus tard.
       </p>
       <Feedback {...a} />
-      <Loading loading={r.loading || o.loading} error={r.error || o.error} />
-      <section className="panel">
-        <h2>Créer une session</h2>
+      {options.campagnes.length === 0 ? (
+        <p className="notice">
+          Aucune campagne ne vous est attribuée. Demandez à l’administrateur de
+          vous donner accès à une campagne (menu « Comptes et rôles »).
+        </p>
+      ) : (
         <form
           className="question-grid"
           onSubmit={(e) => {
             e.preventDefault();
-            const form = e.currentTarget,
-              d = fd(form);
+            const d = fd(e.currentTarget);
+            if (val(d, "fin") < val(d, "debut")) {
+              a.setError("Le dernier jour doit être après le premier jour.");
+              return;
+            }
             void a.run(async () => {
-              await send("sessions-concours", "POST", {
+              const s = await send<Session>("sessions-concours", "POST", {
                 campagneId: val(d, "campagne"),
                 libelle: val(d, "libelle"),
                 debuteLe: val(d, "debut"),
                 finitLe: val(d, "fin"),
               });
-              form.reset();
-              await r.refresh();
-            });
+              await onCreated(s.id);
+            }, "Session créée.");
           }}
         >
-          <Field label="Campagne">
-            <select required name="campagne">
-              <option value="">Choisir</option>
-              {o.data?.campagnes.map((c) => (
+          <Field
+            label="Campagne"
+            help="La campagne de candidature d’où viennent les candidats. Seuls ses dossiers acceptés pourront être inscrits."
+          >
+            <select
+              required
+              name="campagne"
+              defaultValue={single ? options.campagnes[0].id : ""}
+            >
+              {!single && <option value="">Choisir…</option>}
+              {options.campagnes.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.libelle}
                 </option>
               ))}
             </select>
           </Field>
-          <Field label="Nom de la session">
-            <input name="libelle" required maxLength={200} />
+          <Field
+            label="Nom de la session"
+            help="Un nom simple pour la reconnaître. Exemple : « Concours de janvier 2027 »."
+          >
+            <input
+              name="libelle"
+              required
+              maxLength={200}
+              placeholder="Ex. Concours de janvier 2027"
+            />
           </Field>
-          <Field label="Premier jour">
+          <Field
+            label="Premier jour"
+            help="Le premier jour où une épreuve a lieu."
+          >
             <input type="date" name="debut" required />
           </Field>
-          <Field label="Dernier jour">
+          <Field
+            label="Dernier jour"
+            help="Le dernier jour d’épreuve. Tous les horaires devront se situer entre ces deux dates."
+          >
             <input type="date" name="fin" required />
           </Field>
-          <button className="primary" disabled={a.busy}>
-            Créer la session
-          </button>
+          <div className="form-actions">
+            <button className="primary" disabled={a.busy}>
+              Créer la session
+            </button>
+          </div>
         </form>
-      </section>
-      <section className="panel">
-        <Field label="Filtrer les sessions">
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            maxLength={100}
-          />
-        </Field>
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Session</th>
-                <th>Campagne</th>
-                <th>Dates</th>
-                <th>État</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {r.data?.items.map((s) => (
-                <tr key={s.id}>
-                  <td>{s.libelle}</td>
-                  <td>{s.campagne}</td>
-                  <td>
-                    {dateOnly(s.debute_le)} → {dateOnly(s.finit_le)}
-                  </td>
-                  <td>
-                    <Badge>{s.etat}</Badge>
-                  </td>
-                  <td>
-                    <Link href={"/concours/" + s.id}>Organiser</Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </>
-  );
-}
-type Context = {
-  plan: Plan;
-  options: Options;
-  refresh: () => Promise<unknown>;
-};
-function SessionForm({ plan, refresh }: Context) {
-  const a = useAction();
-  return (
-    <section className="panel">
-      <h2>Paramètres de la session</h2>
-      <Feedback {...a} />
-      <form
-        className="question-grid"
-        key={plan.revision}
-        onSubmit={(e) => {
-          e.preventDefault();
-          const d = fd(e.currentTarget);
-          void a.run(async () => {
-            await send("sessions-concours/" + plan.id, "PATCH", {
-              revision: plan.revision,
-              libelle: val(d, "libelle"),
-              debuteLe: val(d, "debut"),
-              finitLe: val(d, "fin"),
-              etat: val(d, "etat"),
-            });
-            await refresh();
-          });
-        }}
-      >
-        <Field label="Libellé">
-          <input
-            name="libelle"
-            defaultValue={plan.libelle}
-            required
-            maxLength={200}
-          />
-        </Field>
-        <Field label="État">
-          <select name="etat" defaultValue={plan.etat}>
-            <option value="preparation">Préparation</option>
-            <option value="ouverte">Ouverte</option>
-            <option value="cloturee">
-              Clôturée (irréversible dans cette version)
-            </option>
-          </select>
-        </Field>
-        <Field label="Début">
-          <input
-            type="date"
-            name="debut"
-            required
-            defaultValue={dateOnly(plan.debute_le)}
-          />
-        </Field>
-        <Field label="Fin">
-          <input
-            type="date"
-            name="fin"
-            required
-            defaultValue={dateOnly(plan.finit_le)}
-          />
-        </Field>
-        <button
-          className="primary"
-          disabled={a.busy || plan.etat === "cloturee"}
-        >
-          Enregistrer les paramètres
-        </button>
-      </form>
+      )}
     </section>
   );
 }
-function Exams({ plan, options, refresh }: Context) {
-  const [edit, setEdit] = useState<Exam | null>(null),
-    a = useAction();
+
+function SessionWorkspace({
+  id,
+  options,
+  onChanged,
+  canConfigure,
+}: {
+  id: string;
+  options: Options;
+  onChanged: () => Promise<unknown>;
+  canConfigure: boolean;
+}) {
+  const r = useResource<Plan>("sessions-concours/" + id);
+  const [step, setStep] = useState<number | null>(null);
+  // On ouvre l’étape à faire, puis on ne change plus d’écran sans action de l’utilisateur.
+  useEffect(() => {
+    if (r.data && step === null) setStep(progress(r.data).next);
+  }, [r.data, step]);
+  if (!r.data) return <Loading loading={r.loading} error={r.error} />;
+  const plan = r.data;
+  const p = progress(plan);
+  const active = step ?? p.next;
+  const closed = plan.etat === "cloturee";
+  const go = (n: number) => {
+    setStep(n);
+    document
+      .getElementById("etapes")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  const ctx: Ctx = {
+    plan,
+    options,
+    refresh: r.refresh,
+    closed,
+    canConfigure,
+    go,
+  };
   return (
     <>
-      <Feedback {...a} />
-      <section className="panel">
-        <h2>{edit ? "Modifier l’épreuve" : "Créer une épreuve"}</h2>
-        <form
-          className="question-grid"
-          key={edit?.id || "new"}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const form = e.currentTarget,
-              d = fd(form);
-            void a.run(async () => {
-              const b = {
-                libelle: val(d, "libelle"),
-                type: val(d, "type"),
-                grilleVersionId: val(d, "grille") || null,
-              };
-              await send(
-                edit
-                  ? "epreuves/" + edit.id
-                  : "sessions-concours/" + plan.id + "/epreuves",
-                edit ? "PATCH" : "POST",
-                edit ? { ...b, revision: edit.revision } : b,
-              );
-              setEdit(null);
-              form.reset();
-              await refresh();
-            });
-          }}
-        >
-          <Field label="Nom de l’épreuve">
-            <input
-              name="libelle"
-              required
-              defaultValue={edit?.libelle}
-              maxLength={200}
-            />
-          </Field>
-          <Field label="Type">
-            <select name="type" defaultValue={edit?.type || "ecrit"}>
-              <option value="ecrit">Écrit</option>
-              <option value="oral">Oral</option>
-            </select>
-          </Field>
-          <Field label="Grille publiée">
-            <select name="grille" defaultValue={edit?.grille_version_id || ""}>
-              <option value="">À configurer</option>
-              {options.grilles.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.libelle} · {g.code} v{g.numero}
-                </option>
-              ))}
-              {edit?.grille_version_id &&
-                !options.grilles.some(
-                  (g) => g.id === edit.grille_version_id,
-                ) && (
-                  <option value={edit.grille_version_id}>
-                    {edit.grille_code} v{edit.grille_numero} · retirée,
-                    conservée pour cette épreuve
-                  </option>
-                )}
-            </select>
-          </Field>
-          <div className="actions">
-            <button
-              className="primary"
-              disabled={a.busy || plan.etat === "cloturee"}
-            >
-              {edit ? "Enregistrer" : "Créer l’épreuve"}
+      <SessionSummary
+        plan={plan}
+        refresh={async () => {
+          await r.refresh();
+          await onChanged();
+        }}
+      />
+      <Feedback error={r.error} />
+      {closed ? (
+        <p className="notice">
+          Cette session est terminée : vous pouvez tout consulter et exporter,
+          mais plus rien modifier.
+        </p>
+      ) : (
+        <div className="next-step" role="status">
+          <span className="next-step-label">Prochaine étape</span>
+          <strong>
+            {p.next + 1}. {STEPS[p.next].title}
+          </strong>
+          <p>{p.todo}</p>
+          {active !== p.next && (
+            <button className="primary" onClick={() => go(p.next)}>
+              Y aller →
             </button>
-            {edit && (
-              <button type="button" onClick={() => setEdit(null)}>
-                Annuler
-              </button>
-            )}
-          </div>
-        </form>
-      </section>
-      <section className="panel">
-        <h2>Épreuves</h2>
-        {plan.epreuves.map((e) => (
-          <div className="m2-row" key={e.id}>
-            <span>
-              <strong>{e.libelle}</strong> · {e.type}
-              <small className="m2-muted">
-                {e.grille_code
-                  ? e.grille_code + " v" + e.grille_numero
-                  : "Grille non choisie"}
-              </small>
-            </span>
-            <button onClick={() => setEdit(e)}>Modifier</button>
-          </div>
+          )}
+        </div>
+      )}
+      <ol className="stepper" id="etapes" aria-label="Étapes du concours">
+        {STEPS.map((s, i) => (
+          <li key={s.title}>
+            <button
+              type="button"
+              aria-current={i === active ? "step" : undefined}
+              className={p.done[i] ? "done" : ""}
+              onClick={() => setStep(i)}
+            >
+              <span className="step-num" aria-hidden="true">
+                {p.done[i] ? "✓" : i + 1}
+              </span>
+              <span>
+                <strong>{s.title}</strong>
+                <small>{p.done[i] ? "Terminé" : s.hint}</small>
+              </span>
+            </button>
+          </li>
         ))}
-      </section>
+      </ol>
+      <div className="step-body">
+        {active === 0 && <PrepareStep {...ctx} />}
+        {active === 1 && <SlotsStep {...ctx} />}
+        {active === 2 && <CandidatesStep {...ctx} />}
+        {active === 3 && <ConvocationsStep {...ctx} />}
+        {active === 4 && <PresenceStep {...ctx} />}
+        {active === 5 && <Results plan={plan} canConfigure={canConfigure} />}
+      </div>
+      <div className="step-nav">
+        {active > 0 ? (
+          <button className="secondary" onClick={() => go(active - 1)}>
+            ← {active}. {STEPS[active - 1].title}
+          </button>
+        ) : (
+          <span />
+        )}
+        {active < STEPS.length - 1 && (
+          <button className="primary" onClick={() => go(active + 1)}>
+            {active + 2}. {STEPS[active + 1].title} →
+          </button>
+        )}
+      </div>
     </>
   );
 }
-function Commissions({ plan, options, refresh }: Context) {
-  const [edit, setEdit] = useState<Commission | null>(null),
-    a = useAction();
+
+function SessionSummary({
+  plan,
+  refresh,
+}: {
+  plan: Plan;
+  refresh: () => Promise<unknown>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const a = useAction();
   return (
-    <>
+    <section className="panel session-summary">
+      <div className="session-summary-head">
+        <div>
+          <h2>{plan.libelle}</h2>
+          <p className="muted">
+            {plan.campagne} · du {dayLabel(dateOnly(plan.debute_le))} au{" "}
+            {dayLabel(dateOnly(plan.finit_le))}
+          </p>
+        </div>
+        <div className="actions">
+          <Badge tone={plan.etat === "cloturee" ? "warn" : undefined}>
+            {label(labels.session, plan.etat)}
+          </Badge>
+          {plan.etat !== "cloturee" && (
+            <button className="secondary" onClick={() => setEditing((v) => !v)}>
+              {editing ? "Fermer" : "Modifier la session"}
+            </button>
+          )}
+        </div>
+      </div>
       <Feedback {...a} />
-      <section className="panel">
-        <h2>{edit ? "Modifier la commission" : "Créer une commission"}</h2>
+      {editing && (
         <form
-          key={edit?.id || "new"}
+          className="question-grid"
           onSubmit={(e) => {
             e.preventDefault();
-            const form = e.currentTarget,
-              d = fd(form);
+            const d = fd(e.currentTarget);
+            if (
+              val(d, "etat") === "cloturee" &&
+              !window.confirm(
+                "Terminer la session est définitif : plus aucune modification ne sera possible. Continuer ?",
+              )
+            )
+              return;
             void a.run(async () => {
-              const b = {
+              await send("sessions-concours/" + plan.id, "PATCH", {
+                revision: plan.revision,
                 libelle: val(d, "libelle"),
-                evaluateurIds: d.getAll("evaluateurs").map(String),
-              };
-              await send(
-                "sessions-concours/" +
-                  plan.id +
-                  "/commissions" +
-                  (edit ? "/" + edit.id : ""),
-                edit ? "PATCH" : "POST",
-                edit ? { ...b, revision: edit.revision } : b,
-              );
-              setEdit(null);
-              form.reset();
+                debuteLe: val(d, "debut"),
+                finitLe: val(d, "fin"),
+                etat: val(d, "etat"),
+              });
+              setEditing(false);
               await refresh();
-            });
+            }, "Session enregistrée.");
           }}
         >
-          <Field label="Nom de la commission">
+          <Field
+            label="Nom de la session"
+            help="Le nom qui apparaît sur les convocations et dans les exports."
+          >
             <input
               name="libelle"
+              defaultValue={plan.libelle}
               required
               maxLength={200}
-              defaultValue={edit?.libelle}
             />
           </Field>
-          <fieldset className="m2-criterion">
-            <legend>Évaluateurs membres</legend>
-            {options.evaluateurs.map((u) => (
-              <label className="m2-check" key={u.id}>
-                <input
-                  type="checkbox"
-                  name="evaluateurs"
-                  value={u.id}
-                  defaultChecked={edit?.membres.some((m) => m.id === u.id)}
-                />
-                {u.name} · {u.email}
-              </label>
-            ))}
-            {options.evaluateurs.length === 0 && (
-              <p>
-                Créez d’abord un compte avec le rôle évaluateur depuis Comptes
-                et rôles.
-              </p>
-            )}
-          </fieldset>
-          <div className="actions">
-            <button
-              className="primary"
-              disabled={a.busy || plan.etat === "cloturee"}
-            >
-              {edit ? "Enregistrer" : "Créer la commission"}
+          <Field
+            label="État"
+            help="En préparation : vous organisez. En cours : le concours a commencé. Terminée : tout est figé, plus aucune modification n’est possible (définitif)."
+          >
+            <select name="etat" defaultValue={plan.etat}>
+              <option value="preparation">En préparation</option>
+              <option value="ouverte">En cours</option>
+              <option value="cloturee">Terminée (définitif)</option>
+            </select>
+          </Field>
+          <Field
+            label="Premier jour"
+            help="Le premier jour où une épreuve a lieu."
+          >
+            <input
+              type="date"
+              name="debut"
+              required
+              defaultValue={dateOnly(plan.debute_le)}
+            />
+          </Field>
+          <Field
+            label="Dernier jour"
+            help="Le dernier jour d’épreuve. Les horaires déjà créés doivent rester entre ces deux dates."
+          >
+            <input
+              type="date"
+              name="fin"
+              required
+              defaultValue={dateOnly(plan.finit_le)}
+            />
+          </Field>
+          <div className="form-actions">
+            <button className="primary" disabled={a.busy}>
+              Enregistrer
             </button>
-            {edit && (
-              <button type="button" onClick={() => setEdit(null)}>
-                Annuler
-              </button>
-            )}
           </div>
         </form>
-      </section>
-      <section className="panel">
-        <h2>Commissions</h2>
+      )}
+    </section>
+  );
+}
+
+function Missing({
+  text,
+  action,
+  onClick,
+}: {
+  text: string;
+  action: string;
+  onClick: () => void;
+}) {
+  return (
+    <section className="panel empty-step">
+      <p>{text}</p>
+      <button className="primary" onClick={onClick}>
+        {action}
+      </button>
+    </section>
+  );
+}
+
+/* ---------- Étape 1 : épreuves et jurys ---------- */
+
+function PrepareStep(ctx: Ctx) {
+  return (
+    <div className="two-col">
+      <ExamsPanel {...ctx} />
+      <JuriesPanel {...ctx} />
+    </div>
+  );
+}
+const examDefaults: Record<string, string> = {
+  ecrit: "Épreuve écrite",
+  oral: "Épreuve orale",
+};
+function gridName(e: Exam, options: Options) {
+  const g = options.grilles.find((g) => g.id === e.grille_version_id);
+  return g
+    ? g.libelle + " (version " + g.numero + ")"
+    : e.grille_code + " v" + e.grille_numero;
+}
+function ExamsPanel({ plan, options, refresh, closed, canConfigure }: Ctx) {
+  const [edit, setEdit] = useState<Exam | "new" | null>(
+    plan.epreuves.length === 0 && !closed ? "new" : null,
+  );
+  const a = useAction();
+  return (
+    <section className="panel">
+      <h2 className="with-help">
+        Épreuves
+        <Help text="Une épreuve est un examen du concours, par exemple l’épreuve écrite et l’entretien oral." />
+      </h2>
+      <Feedback {...a} />
+      {plan.epreuves.length === 0 && edit !== "new" && (
+        <p className="muted">Aucune épreuve pour l’instant.</p>
+      )}
+      <ul className="item-list">
+        {plan.epreuves.map((e) => (
+          <li key={e.id}>
+            <span>
+              <strong>{e.libelle}</strong>{" "}
+              <Badge>{label(labels.type, e.type)}</Badge>
+              <small className={e.grille_version_id ? "m2-muted" : "warn-text"}>
+                {e.grille_version_id
+                  ? "Grille : " + gridName(e, options)
+                  : "⚠ Grille de notation à choisir"}
+              </small>
+            </span>
+            {!closed && (
+              <button
+                className="secondary small-button"
+                onClick={() => setEdit(e)}
+              >
+                Modifier
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {edit ? (
+        <ExamForm
+          key={edit === "new" ? "new" : edit.id}
+          exam={edit === "new" ? null : edit}
+          plan={plan}
+          options={options}
+          canConfigure={canConfigure}
+          action={a}
+          onDone={async (saved) => {
+            if (saved) await refresh();
+            setEdit(null);
+          }}
+        />
+      ) : (
+        !closed && (
+          <button className="secondary" onClick={() => setEdit("new")}>
+            + Ajouter une épreuve
+          </button>
+        )
+      )}
+    </section>
+  );
+}
+function ExamForm({
+  exam,
+  plan,
+  options,
+  canConfigure,
+  action: a,
+  onDone,
+}: {
+  exam: Exam | null;
+  plan: Plan;
+  options: Options;
+  canConfigure: boolean;
+  action: ReturnType<typeof useAction>;
+  onDone: (saved: boolean) => Promise<void>;
+}) {
+  const hasWritten = plan.epreuves.some((e) => e.type === "ecrit");
+  const [type, setType] = useState(
+    exam?.type || (hasWritten ? "oral" : "ecrit"),
+  );
+  const [name, setName] = useState(exam?.libelle || examDefaults[type]);
+  const [grid, setGrid] = useState(
+    exam?.grille_version_id ||
+      (options.grilles.length === 1 ? options.grilles[0].id : ""),
+  );
+  return (
+    <form
+      className="inline-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void a.run(
+          async () => {
+            const b = { libelle: name, type, grilleVersionId: grid || null };
+            await send(
+              exam
+                ? "epreuves/" + exam.id
+                : "sessions-concours/" + plan.id + "/epreuves",
+              exam ? "PATCH" : "POST",
+              exam ? { ...b, revision: exam.revision } : b,
+            );
+            await onDone(true);
+          },
+          exam ? "Épreuve modifiée." : "Épreuve ajoutée.",
+        );
+      }}
+    >
+      <h3>{exam ? "Modifier l’épreuve" : "Nouvelle épreuve"}</h3>
+      <Group
+        label="Type"
+        help="Écrit : le candidat rend une copie. Oral : il passe un entretien devant un jury."
+      >
+        <div className="segmented">
+          {["ecrit", "oral"].map((t) => (
+            <label key={t}>
+              <input
+                type="radio"
+                name="type"
+                checked={type === t}
+                onChange={() => {
+                  if (!name || name === examDefaults[type])
+                    setName(examDefaults[t]);
+                  setType(t);
+                }}
+              />
+              {labels.type[t]}
+            </label>
+          ))}
+        </div>
+      </Group>
+      <Field
+        label="Nom de l’épreuve"
+        help="Le nom que verront le candidat (sur sa convocation) et les évaluateurs."
+      >
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+          maxLength={200}
+        />
+      </Field>
+      <Field
+        label="Grille de notation"
+        help="La liste des critères que l’évaluateur va noter (par exemple « Analyse » sur 20). Les grilles sont préparées par l’administration fonctionnelle."
+      >
+        <select value={grid} onChange={(e) => setGrid(e.target.value)}>
+          <option value="">
+            {options.grilles.length
+              ? "Choisir une grille…"
+              : "Aucune grille disponible pour l’instant"}
+          </option>
+          {options.grilles.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.libelle} (version {g.numero})
+            </option>
+          ))}
+          {exam?.grille_version_id &&
+            !options.grilles.some((g) => g.id === exam.grille_version_id) && (
+              <option value={exam.grille_version_id}>
+                {exam.grille_code} v{exam.grille_numero} (ancienne version)
+              </option>
+            )}
+        </select>
+      </Field>
+      {!options.grilles.length && (
+        <p className="notice small">
+          Aucune grille de notation n’est publiée.{" "}
+          {canConfigure ? (
+            <Link href="/configuration">Créer une grille</Link>
+          ) : (
+            "Demandez à l’administration fonctionnelle d’en publier une (menu « Grilles et règles »)."
+          )}{" "}
+          Vous pouvez créer l’épreuve maintenant et choisir la grille plus tard.
+        </p>
+      )}
+      <div className="form-actions">
+        <button className="primary" disabled={a.busy}>
+          {exam ? "Enregistrer" : "Ajouter l’épreuve"}
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => void onDone(false)}
+        >
+          Annuler
+        </button>
+      </div>
+    </form>
+  );
+}
+function JuriesPanel({ plan, options, refresh, closed }: Ctx) {
+  const [edit, setEdit] = useState<Commission | "new" | null>(
+    plan.commissions.length === 0 && plan.epreuves.length > 0 && !closed
+      ? "new"
+      : null,
+  );
+  const a = useAction();
+  return (
+    <section className="panel">
+      <h2 className="with-help">
+        Jurys
+        <Help text="Un jury (appelé aussi « commission ») est le groupe de personnes qui corrigent les copies ou font passer l’oral." />
+      </h2>
+      <Feedback {...a} />
+      {plan.commissions.length === 0 && edit !== "new" && (
+        <p className="muted">Aucun jury pour l’instant.</p>
+      )}
+      <ul className="item-list">
         {plan.commissions.map((c) => (
-          <div className="m2-row" key={c.id}>
+          <li key={c.id}>
             <span>
               <strong>{c.libelle}</strong>
               <small className="m2-muted">
                 {c.membres.map((m) => m.name).join(", ")}
               </small>
             </span>
-            <button onClick={() => setEdit(c)}>Modifier</button>
-          </div>
-        ))}
-      </section>
-    </>
-  );
-}
-function Slots({ plan, refresh }: Context) {
-  const [edit, setEdit] = useState<Slot | null>(null),
-    a = useAction();
-  return (
-    <>
-      <Feedback {...a} />
-      <section className="panel">
-        <h2>{edit ? "Modifier le créneau" : "Créer un créneau"}</h2>
-        <p>
-          Les champs de saisie utilisent le fuseau de votre ordinateur. Les
-          listes affichent l’heure de Casablanca. Les chevauchements de
-          commission ou d’évaluateur sont refusés.
-        </p>
-        <form
-          className="question-grid"
-          key={edit?.id || "new"}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const form = e.currentTarget,
-              d = fd(form);
-            void a.run(async () => {
-              const b = {
-                commissionId: val(d, "commission"),
-                lieu: val(d, "lieu"),
-                debut: new Date(val(d, "debut")).toISOString(),
-                fin: new Date(val(d, "fin")).toISOString(),
-              };
-              await send(
-                "epreuves/" +
-                  (edit?.epreuve_id || val(d, "epreuve")) +
-                  "/creneaux" +
-                  (edit ? "/" + edit.id : ""),
-                edit ? "PATCH" : "POST",
-                edit ? { ...b, revision: edit.revision } : b,
-              );
-              setEdit(null);
-              form.reset();
-              await refresh();
-            });
-          }}
-        >
-          <Field label="Épreuve">
-            <select
-              name="epreuve"
-              required
-              defaultValue={edit?.epreuve_id || ""}
-              disabled={!!edit}
-            >
-              <option value="">Choisir</option>
-              {plan.epreuves.map((e) => (
-                <option key={e.id} value={e.id}>
-                  {e.libelle}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Commission">
-            <select
-              required
-              name="commission"
-              defaultValue={edit?.commission_id || ""}
-            >
-              <option value="">Choisir</option>
-              {plan.commissions.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.libelle}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Lieu">
-            <input
-              name="lieu"
-              required
-              maxLength={200}
-              defaultValue={edit?.lieu}
-            />
-          </Field>
-          <Field label="Début">
-            <input
-              type="datetime-local"
-              name="debut"
-              required
-              defaultValue={edit ? localInput(edit.debut) : undefined}
-            />
-          </Field>
-          <Field label="Fin">
-            <input
-              type="datetime-local"
-              name="fin"
-              required
-              defaultValue={edit ? localInput(edit.fin) : undefined}
-            />
-          </Field>
-          <div className="actions">
-            <button
-              className="primary"
-              disabled={a.busy || plan.etat === "cloturee"}
-            >
-              {edit ? "Enregistrer" : "Créer le créneau"}
-            </button>
-            {edit && (
-              <button type="button" onClick={() => setEdit(null)}>
-                Annuler
-              </button>
-            )}
-          </div>
-        </form>
-      </section>
-      <section className="panel">
-        <h2>Créneaux</h2>
-        {plan.creneaux.map((c) => (
-          <div className="m2-row" key={c.id}>
-            <span>
-              <strong>
-                {c.epreuve} · {c.commission}
-              </strong>
-              <small className="m2-muted">
-                {dateTime(c.debut)} → {dateTime(c.fin)} · {c.lieu}
-              </small>
-            </span>
-            <button onClick={() => setEdit(c)}>Modifier</button>
-          </div>
-        ))}
-      </section>
-    </>
-  );
-}
-function Assignments({ plan, refresh }: Context) {
-  const [edit, setEdit] = useState<Assignment | null>(null),
-    [slotId, setSlotId] = useState(""),
-    [q, setQ] = useState("");
-  const a = useAction();
-  const slot = plan.creneaux.find((s) => s.id === slotId),
-    commission = plan.commissions.find((c) => c.id === slot?.commission_id);
-  return (
-    <>
-      <Feedback {...a} />
-      <section className="panel">
-        <h2>
-          {edit ? "Modifier l’affectation" : "Affecter un dossier recevable"}
-        </h2>
-        <form
-          key={edit?.id || "new"}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const form = e.currentTarget,
-              d = fd(form);
-            void a.run(async () => {
-              const b = {
-                creneauId: slotId,
-                evaluateurIds: d.getAll("evaluateurs").map(String),
-              };
-              await send(
-                edit
-                  ? "affectations/" + edit.id
-                  : "epreuves/" + slot!.epreuve_id + "/affectations",
-                edit ? "PATCH" : "POST",
-                edit
-                  ? { ...b, revision: edit.revision }
-                  : { ...b, candidatureId: val(d, "candidature") },
-              );
-              setEdit(null);
-              setSlotId("");
-              form.reset();
-              await refresh();
-            });
-          }}
-        >
-          <div className="question-grid">
-            <Field label="Dossier M1">
-              <select
-                name="candidature"
-                required
-                disabled={!!edit}
-                defaultValue={edit?.candidature_id || ""}
-              >
-                <option value="">Choisir un dossier recevable</option>
-                {plan.candidats.map((c) => (
-                  <option value={c.id} key={c.id}>
-                    {c.name} · {c.code}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Épreuve / créneau">
-              <select
-                required
-                value={slotId}
-                onChange={(e) => setSlotId(e.target.value)}
-              >
-                <option value="">Choisir</option>
-                {plan.creneaux
-                  .filter((c) => !edit || c.epreuve_id === edit.epreuve_id)
-                  .map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.epreuve} · {dateTime(c.debut)} · {c.commission} ·{" "}
-                      {c.lieu}
-                    </option>
-                  ))}
-              </select>
-            </Field>
-          </div>
-          <fieldset
-            className="m2-criterion"
-            key={slotId + ":" + (edit?.id || "new")}
-          >
-            <legend>Évaluateurs désignés de la commission</legend>
-            {commission?.membres.map((m) => (
-              <label className="m2-check" key={m.id}>
-                <input
-                  type="checkbox"
-                  name="evaluateurs"
-                  value={m.id}
-                  defaultChecked={edit?.evaluations.some(
-                    (e) => e.evaluateur_id === m.id,
-                  )}
-                />
-                {m.name}
-              </label>
-            ))}
-            {!commission && <p>Choisissez un créneau.</p>}
-          </fieldset>
-          <div className="actions">
-            <button
-              className="primary"
-              disabled={a.busy || !slot || plan.etat === "cloturee"}
-            >
-              {edit ? "Enregistrer" : "Affecter le candidat"}
-            </button>
-            {edit && (
+            {!closed && (
               <button
-                type="button"
-                onClick={() => {
-                  setEdit(null);
-                  setSlotId("");
-                }}
+                className="secondary small-button"
+                onClick={() => setEdit(c)}
               >
-                Annuler
+                Modifier
               </button>
             )}
-          </div>
-        </form>
-      </section>
-      <section className="panel">
-        <Field label="Filtrer par candidat">
+          </li>
+        ))}
+      </ul>
+      {edit ? (
+        <JuryForm
+          key={edit === "new" ? "new" : edit.id}
+          jury={edit === "new" ? null : edit}
+          plan={plan}
+          options={options}
+          action={a}
+          onDone={async (saved) => {
+            if (saved) await refresh();
+            setEdit(null);
+          }}
+        />
+      ) : (
+        !closed && (
+          <button className="secondary" onClick={() => setEdit("new")}>
+            + Ajouter un jury
+          </button>
+        )
+      )}
+    </section>
+  );
+}
+function JuryForm({
+  jury,
+  plan,
+  options,
+  action: a,
+  onDone,
+}: {
+  jury: Commission | null;
+  plan: Plan;
+  options: Options;
+  action: ReturnType<typeof useAction>;
+  onDone: (saved: boolean) => Promise<void>;
+}) {
+  const [name, setName] = useState(
+    jury?.libelle ||
+      "Jury " + String.fromCharCode(65 + (plan.commissions.length % 26)),
+  );
+  const [members, setMembers] = useState<string[]>(
+    jury?.membres.map((m) => m.id) || [],
+  );
+  const [q, setQ] = useState("");
+  const shown = options.evaluateurs.filter(
+    (u) =>
+      members.includes(u.id) ||
+      (u.name + " " + u.email).toLowerCase().includes(q.toLowerCase()),
+  );
+  return (
+    <form
+      className="inline-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!members.length) {
+          a.setError("Cochez au moins un membre du jury.");
+          return;
+        }
+        void a.run(
+          async () => {
+            const b = { libelle: name, evaluateurIds: members };
+            await send(
+              "sessions-concours/" +
+                plan.id +
+                "/commissions" +
+                (jury ? "/" + jury.id : ""),
+              jury ? "PATCH" : "POST",
+              jury ? { ...b, revision: jury.revision } : b,
+            );
+            await onDone(true);
+          },
+          jury ? "Jury modifié." : "Jury ajouté.",
+        );
+      }}
+    >
+      <h3>{jury ? "Modifier le jury" : "Nouveau jury"}</h3>
+      <Field
+        label="Nom du jury"
+        help="Un nom pour reconnaître ce jury. Exemple : « Jury A »."
+      >
+        <input
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          required
+          maxLength={200}
+        />
+      </Field>
+      <Group
+        label="Membres du jury"
+        help="Cochez les personnes qui notent dans ce jury. Seuls les comptes ayant le rôle « Évaluateur » apparaissent ici."
+      >
+        {options.evaluateurs.length > 8 && (
+          <input
+            className="list-filter"
+            aria-label="Rechercher un évaluateur"
+            placeholder="Rechercher un nom…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        )}
+        <div className="check-list">
+          {shown.map((u) => (
+            <label className="m2-check" key={u.id}>
+              <input
+                type="checkbox"
+                checked={members.includes(u.id)}
+                onChange={(e) =>
+                  setMembers((old) =>
+                    e.target.checked
+                      ? [...old, u.id]
+                      : old.filter((id) => id !== u.id),
+                  )
+                }
+              />
+              <span>
+                {u.name} <small className="m2-muted inline">{u.email}</small>
+              </span>
+            </label>
+          ))}
+        </div>
+        {options.evaluateurs.length === 0 && (
+          <p className="notice small">
+            Aucun compte Évaluateur n’existe encore. Demandez à l’administrateur
+            d’en créer un (menu « Comptes et rôles »).
+          </p>
+        )}
+      </Group>
+      <div className="form-actions">
+        <button className="primary" disabled={a.busy}>
+          {jury ? "Enregistrer" : "Ajouter le jury"}
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => void onDone(false)}
+        >
+          Annuler
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/* ---------- Étape 2 : horaires ---------- */
+
+function SlotsStep({ plan, refresh, closed, go }: Ctx) {
+  const [edit, setEdit] = useState<Slot | "new" | null>(
+    plan.creneaux.length === 0 && !closed ? "new" : null,
+  );
+  const a = useAction();
+  if (!plan.epreuves.length || !plan.commissions.length)
+    return (
+      <Missing
+        text="Avant de créer un horaire, ajoutez au moins une épreuve et un jury."
+        action="Aller à l’étape 1"
+        onClick={() => go(0)}
+      />
+    );
+  return (
+    <section className="panel">
+      <h2 className="with-help">
+        Horaires des épreuves
+        <Help text="Un horaire dit quand et où se passe une épreuve, et quel jury s’en occupe. Une épreuve peut avoir plusieurs horaires (une salle par groupe, par exemple)." />
+      </h2>
+      <p className="muted">
+        Pour chaque épreuve : le jour, l’heure, la salle et le jury.
+      </p>
+      <Feedback {...a} />
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Épreuve</th>
+              <th>Jour et heure</th>
+              <th>Lieu</th>
+              <th>Jury</th>
+              <th>Inscrits</th>
+              <th>
+                <span className="visually-hidden">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {plan.epreuves.flatMap((e) => {
+              const slots = plan.creneaux.filter((c) => c.epreuve_id === e.id);
+              if (!slots.length)
+                return [
+                  <tr key={e.id}>
+                    <td>{e.libelle}</td>
+                    <td colSpan={5} className="warn-text">
+                      ⚠ Pas encore d’horaire
+                    </td>
+                  </tr>,
+                ];
+              return slots.map((c) => (
+                <tr key={c.id}>
+                  <td>{e.libelle}</td>
+                  <td>{slotWhen(c.debut, c.fin)}</td>
+                  <td>{c.lieu}</td>
+                  <td>{c.commission}</td>
+                  <td>
+                    {
+                      plan.affectations.filter((x) => x.creneau_id === c.id)
+                        .length
+                    }
+                  </td>
+                  <td>
+                    {!closed && (
+                      <button
+                        className="secondary small-button"
+                        onClick={() => setEdit(c)}
+                      >
+                        Modifier
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ));
+            })}
+          </tbody>
+        </table>
+      </div>
+      {edit ? (
+        <SlotForm
+          key={edit === "new" ? "new" : edit.id}
+          slot={edit === "new" ? null : edit}
+          plan={plan}
+          action={a}
+          onDone={async (saved) => {
+            if (saved) await refresh();
+            setEdit(null);
+          }}
+        />
+      ) : (
+        !closed && (
+          <button className="secondary" onClick={() => setEdit("new")}>
+            + Ajouter un horaire
+          </button>
+        )
+      )}
+    </section>
+  );
+}
+function SlotForm({
+  slot,
+  plan,
+  action: a,
+  onDone,
+}: {
+  slot: Slot | null;
+  plan: Plan;
+  action: ReturnType<typeof useAction>;
+  onDone: (saved: boolean) => Promise<void>;
+}) {
+  const firstDay = dateOnly(plan.debute_le),
+    lastDay = dateOnly(plan.finit_le);
+  const start = slot ? fromCasablanca(slot.debut) : null,
+    end = slot ? fromCasablanca(slot.fin) : null;
+  const firstWithout =
+    plan.epreuves.find((e) => !plan.creneaux.some((c) => c.epreuve_id === e.id))
+      ?.id || plan.epreuves[0]?.id;
+  const [exam, setExam] = useState(slot?.epreuve_id || firstWithout || "");
+  const [jury, setJury] = useState(
+    slot?.commission_id ||
+      (plan.commissions.length === 1 ? plan.commissions[0].id : ""),
+  );
+  const [place, setPlace] = useState(slot?.lieu || "");
+  const [day, setDay] = useState(start?.day || firstDay);
+  const [from, setFrom] = useState(start?.hm || "09:00");
+  const [to, setTo] = useState(end?.hm || "12:00");
+  return (
+    <form
+      className="inline-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (to <= from) {
+          a.setError("L’heure de fin doit être après l’heure de début.");
+          return;
+        }
+        void a.run(
+          async () => {
+            const b = {
+              commissionId: jury,
+              lieu: place,
+              debut: toCasablanca(day, from),
+              fin: toCasablanca(day, to),
+            };
+            await send(
+              "epreuves/" +
+                (slot?.epreuve_id || exam) +
+                "/creneaux" +
+                (slot ? "/" + slot.id : ""),
+              slot ? "PATCH" : "POST",
+              slot ? { ...b, revision: slot.revision } : b,
+            );
+            await onDone(true);
+          },
+          slot ? "Horaire modifié." : "Horaire ajouté.",
+        );
+      }}
+    >
+      <h3>{slot ? "Modifier l’horaire" : "Nouvel horaire"}</h3>
+      <div className="question-grid">
+        <Field label="Épreuve" help="L’examen qui a lieu à cet horaire.">
+          <select
+            required
+            value={exam}
+            disabled={!!slot}
+            onChange={(e) => setExam(e.target.value)}
+          >
+            <option value="">Choisir…</option>
+            {plan.epreuves.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.libelle}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field
+          label="Jury"
+          help="Le jury qui s’occupe de l’épreuve à cet horaire. Ses membres noteront les candidats inscrits ici."
+        >
+          <select
+            required
+            value={jury}
+            onChange={(e) => setJury(e.target.value)}
+          >
+            <option value="">Choisir…</option>
+            {plan.commissions.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.libelle}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field
+          label="Lieu"
+          help="La salle ou l’adresse. Elle sera écrite sur la convocation. Exemple : « Salle B12 »."
+        >
+          <input
+            required
+            maxLength={200}
+            value={place}
+            onChange={(e) => setPlace(e.target.value)}
+            placeholder="Ex. Salle B12"
+          />
+        </Field>
+        <Field
+          label="Jour"
+          help={
+            "Le jour de l’épreuve. Il doit être entre le premier et le dernier jour de la session (" +
+            dayLabel(firstDay) +
+            " – " +
+            dayLabel(lastDay) +
+            ")."
+          }
+        >
+          <input
+            type="date"
+            required
+            min={firstDay}
+            max={lastDay}
+            value={day}
+            onChange={(e) => setDay(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="Heure de début"
+          help="L’heure à laquelle l’épreuve commence (heure du Maroc)."
+        >
+          <input
+            type="time"
+            required
+            value={from}
+            onChange={(e) => setFrom(e.target.value)}
+          />
+        </Field>
+        <Field
+          label="Heure de fin"
+          help="L’heure à laquelle l’épreuve se termine (heure du Maroc)."
+        >
+          <input
+            type="time"
+            required
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+          />
+        </Field>
+      </div>
+      <div className="form-actions">
+        <button className="primary" disabled={a.busy}>
+          {slot ? "Enregistrer" : "Ajouter l’horaire"}
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => void onDone(false)}
+        >
+          Annuler
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/* ---------- Étape 3 : inscription des candidats ---------- */
+
+const slotLabel = (c: Slot) =>
+  c.epreuve +
+  " — " +
+  slotWhen(c.debut, c.fin) +
+  " · " +
+  c.lieu +
+  " · " +
+  c.commission;
+const locked = (x: Assignment) =>
+  x.convocations.length > 0 || x.evaluations.some((e) => e.etat === "validee");
+
+function CandidatesStep(ctx: Ctx) {
+  const { plan, closed, go } = ctx;
+  if (!plan.creneaux.length)
+    return (
+      <Missing
+        text="Créez d’abord au moins un horaire : un candidat est toujours inscrit sur un horaire précis."
+        action="Aller à l’étape 2"
+        onClick={() => go(1)}
+      />
+    );
+  return (
+    <>
+      {!closed && <EnrollPanel {...ctx} />}
+      <EnrolledPanel {...ctx} />
+    </>
+  );
+}
+function EnrollPanel({ plan, refresh }: Ctx) {
+  const [slotId, setSlotId] = useState(
+    plan.creneaux.length === 1 ? plan.creneaux[0].id : "",
+  );
+  const a = useAction();
+  const slot = plan.creneaux.find((s) => s.id === slotId);
+  return (
+    <section className="panel">
+      <h2 className="with-help">
+        Inscrire des candidats
+        <Help text="Inscrire un candidat, c’est lui attribuer une épreuve, un horaire et les évaluateurs qui le noteront." />
+      </h2>
+      <Feedback {...a} />
+      {plan.candidats.length === 0 ? (
+        <p className="notice">
+          Aucun dossier accepté pour l’instant. Un candidat apparaît ici quand
+          son dossier est déclaré « Recevable » dans{" "}
+          <Link href="/coordination">Candidatures</Link>.
+        </p>
+      ) : (
+        <>
+          <Field
+            label="1. Horaire"
+            help="Choisissez l’épreuve et l’horaire auxquels inscrire les candidats."
+          >
+            <select value={slotId} onChange={(e) => setSlotId(e.target.value)}>
+              <option value="">Choisir un horaire…</option>
+              {plan.creneaux.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {slotLabel(c)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {slot && (
+            <EnrollForm
+              key={slot.id}
+              slot={slot}
+              plan={plan}
+              action={a}
+              refresh={refresh}
+            />
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+function EnrollForm({
+  slot,
+  plan,
+  action: a,
+  refresh,
+}: {
+  slot: Slot;
+  plan: Plan;
+  action: ReturnType<typeof useAction>;
+  refresh: () => Promise<unknown>;
+}) {
+  const jury = plan.commissions.find((c) => c.id === slot.commission_id);
+  const already = new Set(
+    plan.affectations
+      .filter((x) => x.epreuve_id === slot.epreuve_id)
+      .map((x) => x.candidature_id),
+  );
+  const available = plan.candidats.filter((c) => !already.has(c.id));
+  const [picked, setPicked] = useState<string[]>(
+    available.length === 1 ? [available[0].id] : [],
+  );
+  const [evaluators, setEvaluators] = useState<string[]>(
+    jury?.membres.map((m) => m.id) || [],
+  );
+  const toggle = (list: string[], id: string, on: boolean) =>
+    on ? [...list, id] : list.filter((x) => x !== id);
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!picked.length) return a.setError("Cochez au moins un candidat.");
+        if (!evaluators.length)
+          return a.setError("Cochez au moins un évaluateur.");
+        void (async () => {
+          a.setError("");
+          a.setMessage("");
+          const chosen = plan.candidats.filter((c) => picked.includes(c.id));
+          const r = await runEach(
+            chosen,
+            (c) =>
+              send("epreuves/" + slot.epreuve_id + "/affectations", "POST", {
+                candidatureId: c.id,
+                creneauId: slot.id,
+                evaluateurIds: evaluators,
+              }),
+            (c) => c.name,
+          );
+          await refresh();
+          if (r.done)
+            a.setMessage(
+              r.done + " candidat(s) inscrit(s) à « " + slot.epreuve + " ».",
+            );
+          if (r.failures.length)
+            a.setError("Non inscrit(s) — " + r.failures.join(" · "));
+        })();
+      }}
+    >
+      <Group
+        label="2. Candidats à inscrire"
+        help="Seuls les dossiers acceptés (recevables) de cette campagne apparaissent, sauf ceux déjà inscrits à cette épreuve."
+      >
+        {available.length === 0 ? (
+          <p className="muted">
+            Tous les candidats acceptés sont déjà inscrits à cette épreuve.
+          </p>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() =>
+                setPicked(
+                  picked.length === available.length
+                    ? []
+                    : available.map((c) => c.id),
+                )
+              }
+            >
+              {picked.length === available.length
+                ? "Tout décocher"
+                : "Tout cocher"}
+            </button>
+            <div className="check-list">
+              {available.map((c) => (
+                <label className="m2-check" key={c.id}>
+                  <input
+                    type="checkbox"
+                    checked={picked.includes(c.id)}
+                    onChange={(e) =>
+                      setPicked((old) => toggle(old, c.id, e.target.checked))
+                    }
+                  />
+                  <span>
+                    {c.name} <small className="m2-muted inline">{c.code}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </>
+        )}
+      </Group>
+      <Group
+        label="3. Évaluateurs"
+        help="Les personnes qui vont noter ces candidats. Par défaut, tous les membres du jury de cet horaire sont cochés."
+      >
+        <div className="check-list">
+          {jury?.membres.map((m) => (
+            <label className="m2-check" key={m.id}>
+              <input
+                type="checkbox"
+                checked={evaluators.includes(m.id)}
+                onChange={(e) =>
+                  setEvaluators((old) => toggle(old, m.id, e.target.checked))
+                }
+              />
+              {m.name}
+            </label>
+          ))}
+        </div>
+      </Group>
+      <div className="form-actions">
+        <button
+          className="primary"
+          disabled={!available.length || !picked.length}
+        >
+          Inscrire {picked.length || ""} candidat{picked.length > 1 ? "s" : ""}
+        </button>
+      </div>
+    </form>
+  );
+}
+function EnrolledPanel({ plan, refresh, closed }: Ctx) {
+  const [q, setQ] = useState("");
+  const [edit, setEdit] = useState<string | null>(null);
+  const a = useAction();
+  const rows = plan.affectations.filter((c) =>
+    (c.candidat + " " + c.candidat_code)
+      .toLowerCase()
+      .includes(q.toLowerCase()),
+  );
+  return (
+    <section className="panel">
+      <h2>Candidats inscrits ({plan.affectations.length})</h2>
+      <Feedback {...a} />
+      {plan.affectations.length > 5 && (
+        <Field
+          label="Rechercher un candidat"
+          help="Tapez un nom ou un identifiant pour filtrer la liste."
+        >
           <input value={q} onChange={(e) => setQ(e.target.value)} />
         </Field>
+      )}
+      {plan.affectations.length === 0 ? (
+        <p className="muted">Personne n’est encore inscrit.</p>
+      ) : (
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
                 <th>Candidat</th>
-                <th>Épreuve / créneau</th>
+                <th>Épreuve et horaire</th>
                 <th>Évaluateurs</th>
-                <th>Action</th>
+                <th>
+                  <span className="visually-hidden">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
-              {plan.affectations
-                .filter((c) =>
-                  (c.candidat + " " + c.candidat_code)
-                    .toLowerCase()
-                    .includes(q.toLowerCase()),
-                )
-                .map((c) => (
-                  <tr key={c.id}>
-                    <td>
-                      {c.candidat}
-                      <small className="m2-muted">{c.candidat_code}</small>
-                      <Link href={"/coordination/" + c.candidature_id}>
-                        Dossier M1
-                      </Link>
-                    </td>
-                    <td>
-                      {c.epreuve}
-                      <br />
-                      {dateTime(c.debut)} · {c.lieu}
-                      <br />
-                      {c.commission}
-                    </td>
-                    <td>
-                      {c.evaluations.map((e) => (
-                        <div key={e.id}>
-                          {e.name} · <Badge>{e.etat}</Badge>
-                        </div>
-                      ))}
-                    </td>
-                    <td>
+              {rows.flatMap((c) => [
+                <tr key={c.id}>
+                  <td>
+                    <strong>{c.candidat}</strong>
+                    <small>{c.candidat_code}</small>
+                    <Link
+                      className="small"
+                      href={"/coordination/" + c.candidature_id}
+                    >
+                      Voir le dossier
+                    </Link>
+                  </td>
+                  <td>
+                    {c.epreuve}
+                    <small>
+                      {slotWhen(c.debut, c.fin)} · {c.lieu} · {c.commission}
+                    </small>
+                  </td>
+                  <td>
+                    {c.evaluations.map((e) => (
+                      <div key={e.id} className="eval-line">
+                        {e.name}{" "}
+                        <Badge tone={e.etat === "validee" ? "ok" : "wait"}>
+                          {label(labels.evaluation, e.etat)}
+                        </Badge>
+                      </div>
+                    ))}
+                  </td>
+                  <td className="cell-actions">
+                    {!closed && !locked(c) && (
                       <button
-                        onClick={() => {
-                          setEdit(c);
-                          setSlotId(c.creneau_id);
-                        }}
+                        className="secondary small-button"
+                        onClick={() => setEdit(edit === c.id ? null : c.id)}
                       >
-                        Modifier
+                        {edit === c.id ? "Fermer" : "Changer"}
                       </button>
-                      <AssignmentReview id={c.id} />
+                    )}
+                    {locked(c) && (
+                      <small className="m2-muted">
+                        Ne peut plus changer
+                        <Help text="Une convocation a été créée ou une note validée : l’inscription est figée." />
+                      </small>
+                    )}
+                    <AssignmentReview id={c.id} />
+                  </td>
+                </tr>,
+                edit === c.id && (
+                  <tr key={c.id + "-edit"} className="edit-row">
+                    <td colSpan={4}>
+                      <ChangeAssignment
+                        assignment={c}
+                        plan={plan}
+                        action={a}
+                        onDone={async (saved) => {
+                          if (saved) await refresh();
+                          setEdit(null);
+                        }}
+                      />
                     </td>
                   </tr>
-                ))}
+                ),
+              ])}
             </tbody>
           </table>
         </div>
-      </section>
-    </>
-  );
-}
-function Operations({ plan, refresh, tab }: Context & { tab: string }) {
-  const a = useAction();
-  return (
-    <>
-      <Feedback {...a} />
-      {tab === "Convocations" && (
-        <p>
-          Génération PDF et accès candidat opérationnels. « Mettre en file »
-          prépare une notification ; aucun courriel n’est envoyé tant que le
-          transport n’est pas branché.
-        </p>
       )}
-      {plan.affectations.map((c) => (
-        <section className="panel" key={c.id}>
-          <h2>
-            {c.candidat} · {c.epreuve}
-          </h2>
-          <p>
-            {dateTime(c.debut)} · {c.lieu} · {c.commission}
-          </p>
-          {tab === "Convocations" ? (
-            <>
-              <button
-                className="primary"
-                disabled={a.busy || plan.etat === "cloturee"}
-                onClick={() =>
-                  void a.run(async () => {
-                    await send(
-                      "affectations/" + c.id + "/convocations",
-                      "POST",
-                      {},
-                    );
-                    await refresh();
-                  }, "Convocation générée et accessible au candidat.")
-                }
-              >
-                Générer la convocation
-              </button>
-              {c.convocations.map((cv) => (
-                <div className="m2-row" key={cv.id}>
-                  <span>
-                    Version {cv.numero} · {dateTime(cv.generee_le)}
-                    <small className="m2-muted">
-                      Notification : {cv.envoi || "non mise en file"}
-                    </small>
-                  </span>
-                  <div className="actions">
-                    <a href={"/api/v1/convocations/" + cv.id + "/pdf"}>
-                      Télécharger le PDF
-                    </a>
-                    <button
-                      disabled={a.busy || plan.etat === "cloturee"}
-                      onClick={() =>
-                        void a.run(async () => {
-                          await send(
-                            "convocations/" + cv.id + "/envoi",
-                            "POST",
-                            {},
-                          );
-                          await refresh();
-                        }, "Notification en attente de transport. Aucun courriel envoyé.")
-                      }
-                    >
-                      Mettre en file
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </>
-          ) : (
-            <>
-              <form
-                className="question-grid"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const d = fd(e.currentTarget);
-                  void a.run(async () => {
-                    await send("affectations/" + c.id + "/presence", "PUT", {
-                      statut: val(d, "statut"),
-                      motif: val(d, "motif"),
-                    });
-                    await refresh();
-                  });
-                }}
-              >
-                <Field label="Présence">
-                  <select
-                    name="statut"
-                    defaultValue={c.presence || ""}
-                    required
-                  >
-                    <option value="">Non relevée</option>
-                    <option value="present">Présent</option>
-                    <option value="absent">Absent</option>
-                  </select>
-                </Field>
-                <Field label="Motif si correction">
-                  <input name="motif" maxLength={2000} />
-                </Field>
-                <button disabled={a.busy || plan.etat === "cloturee"}>
-                  Enregistrer la présence
-                </button>
-              </form>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const form = e.currentTarget,
-                    d = fd(form);
-                  void a.run(async () => {
-                    await send("affectations/" + c.id + "/incidents", "POST", {
-                      description: val(d, "description"),
-                    });
-                    form.reset();
-                    await refresh();
-                  });
-                }}
-              >
-                <Field label="Signaler un incident">
-                  <textarea required name="description" maxLength={4000} />
-                </Field>
-                <button disabled={a.busy || plan.etat === "cloturee"}>
-                  Enregistrer l’incident
-                </button>
-              </form>
-              {c.incidents.map((i) => (
-                <p key={i.id}>
-                  {i.description}
-                  <small className="m2-muted">
-                    {i.auteur} · {dateTime(i.date_action)}
-                  </small>
-                </p>
-              ))}
-            </>
-          )}
-        </section>
-      ))}
-    </>
+    </section>
   );
 }
-const tabs = [
-  "Session",
-  "Épreuves",
-  "Commissions",
-  "Créneaux",
-  "Affectations",
-  "Convocations",
-  "Présences et incidents",
-  "Résultats",
-];
-export function SessionDetail({ id }: { id: string }) {
-  const r = useResource<Plan>("sessions-concours/" + id),
-    o = useResource<Options>("concours/options");
-  const [tab, setTab] = useState("Session");
-  const ctx =
-    r.data && o.data
-      ? { plan: r.data, options: o.data, refresh: r.refresh }
-      : null;
+function ChangeAssignment({
+  assignment: x,
+  plan,
+  action: a,
+  onDone,
+}: {
+  assignment: Assignment;
+  plan: Plan;
+  action: ReturnType<typeof useAction>;
+  onDone: (saved: boolean) => Promise<void>;
+}) {
+  const [slotId, setSlotId] = useState(x.creneau_id);
+  const slot = plan.creneaux.find((s) => s.id === slotId);
+  const jury = plan.commissions.find((c) => c.id === slot?.commission_id);
+  const [evaluators, setEvaluators] = useState<string[]>(
+    x.evaluations.map((e) => e.evaluateur_id),
+  );
+  return (
+    <form
+      className="inline-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const ids = evaluators.filter((id) =>
+          jury?.membres.some((m) => m.id === id),
+        );
+        if (!ids.length) return a.setError("Cochez au moins un évaluateur.");
+        void a.run(async () => {
+          await send("affectations/" + x.id, "PATCH", {
+            revision: x.revision,
+            creneauId: slotId,
+            evaluateurIds: ids,
+          });
+          await onDone(true);
+        }, "Inscription modifiée.");
+      }}
+    >
+      <Field
+        label="Horaire"
+        help="Vous pouvez déplacer le candidat sur un autre horaire de la même épreuve."
+      >
+        <select value={slotId} onChange={(e) => setSlotId(e.target.value)}>
+          {plan.creneaux
+            .filter((c) => c.epreuve_id === x.epreuve_id)
+            .map((c) => (
+              <option key={c.id} value={c.id}>
+                {slotLabel(c)}
+              </option>
+            ))}
+        </select>
+      </Field>
+      <Group
+        label="Évaluateurs"
+        help="Les membres du jury de l’horaire choisi qui noteront ce candidat."
+      >
+        <div className="check-list">
+          {jury?.membres.map((m) => (
+            <label className="m2-check" key={m.id}>
+              <input
+                type="checkbox"
+                checked={evaluators.includes(m.id)}
+                onChange={(e) =>
+                  setEvaluators((old) =>
+                    e.target.checked
+                      ? [...old, m.id]
+                      : old.filter((id) => id !== m.id),
+                  )
+                }
+              />
+              {m.name}
+            </label>
+          ))}
+        </div>
+      </Group>
+      <div className="form-actions">
+        <button className="primary" disabled={a.busy}>
+          Enregistrer
+        </button>
+        <button
+          type="button"
+          className="secondary"
+          onClick={() => void onDone(false)}
+        >
+          Annuler
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/* ---------- Étape 4 : convocations ---------- */
+
+function ConvocationsStep({ plan, refresh, closed, go }: Ctx) {
+  const a = useAction();
+  if (!plan.affectations.length)
+    return (
+      <Missing
+        text="Inscrivez d’abord des candidats : chaque convocation correspond à une inscription."
+        action="Aller à l’étape 3"
+        onClick={() => go(2)}
+      />
+    );
+  const missing = plan.affectations.filter((x) => !x.convocations.length);
+  const toQueue = plan.affectations
+    .map((x) => x.convocations[0])
+    .filter((cv) => cv && !cv.envoi);
+  const createAll = (list: Assignment[]) =>
+    void (async () => {
+      a.setError("");
+      a.setMessage("");
+      const r = await runEach(
+        list,
+        (x) => send("affectations/" + x.id + "/convocations", "POST", {}),
+        (x) => x.candidat,
+      );
+      await refresh();
+      if (r.done)
+        a.setMessage(
+          r.done +
+            " convocation(s) créée(s). Les candidats les voient déjà dans leur espace.",
+        );
+      if (r.failures.length) a.setError(r.failures.join(" · "));
+    })();
+  const queueAll = (ids: string[]) =>
+    void (async () => {
+      a.setError("");
+      a.setMessage("");
+      const r = await runEach(
+        ids,
+        (id) => send("convocations/" + id + "/envoi", "POST", {}),
+        () => "E-mail",
+      );
+      await refresh();
+      if (r.done)
+        a.setMessage(
+          r.done +
+            " e-mail(s) préparé(s). Ils partiront quand l’envoi automatique sera activé.",
+        );
+      if (r.failures.length) a.setError(r.failures.join(" · "));
+    })();
+  return (
+    <section className="panel">
+      <h2 className="with-help">
+        Convocations
+        <Help text="La convocation est un document PDF qui indique au candidat le jour, l’heure et le lieu de son épreuve. Dès qu’elle est créée, le candidat la retrouve dans son espace." />
+      </h2>
+      <Feedback {...a} />
+      {!closed && (
+        <div className="actions bulk-actions">
+          <button
+            className="primary"
+            disabled={!missing.length}
+            onClick={() => createAll(missing)}
+          >
+            Créer les convocations manquantes ({missing.length})
+          </button>
+          <button
+            className="secondary"
+            disabled={!toQueue.length}
+            onClick={() => queueAll(toQueue.map((cv) => cv.id))}
+          >
+            Préparer les e-mails ({toQueue.length})
+          </button>
+          <Help text="Le message est mis en attente d’envoi. L’envoi automatique des e-mails n’est pas encore branché : en attendant, chaque candidat voit sa convocation dans son espace personnel." />
+        </div>
+      )}
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Candidat</th>
+              <th>Épreuve et horaire</th>
+              <th>Convocation</th>
+              <th>E-mail</th>
+            </tr>
+          </thead>
+          <tbody>
+            {plan.affectations.map((x) => {
+              const cv = x.convocations[0];
+              return (
+                <tr key={x.id}>
+                  <td>
+                    <strong>{x.candidat}</strong>
+                    <small>{x.candidat_code}</small>
+                  </td>
+                  <td>
+                    {x.epreuve}
+                    <small>
+                      {slotWhen(x.debut, x.fin)} · {x.lieu}
+                    </small>
+                  </td>
+                  <td>
+                    {cv ? (
+                      <>
+                        <a
+                          className="file-link"
+                          href={"/api/v1/convocations/" + cv.id + "/pdf"}
+                        >
+                          Télécharger (PDF)
+                        </a>
+                        <small>Créée le {dateTime(cv.generee_le)}</small>
+                      </>
+                    ) : closed ? (
+                      <span className="muted">Pas de convocation</span>
+                    ) : (
+                      <button
+                        className="secondary small-button"
+                        onClick={() => createAll([x])}
+                      >
+                        Créer
+                      </button>
+                    )}
+                  </td>
+                  <td>
+                    {!cv ? (
+                      <span className="muted">—</span>
+                    ) : cv.envoi ? (
+                      <Badge tone="wait">{label(labels.envoi, cv.envoi)}</Badge>
+                    ) : closed ? (
+                      <span className="muted">Non préparé</span>
+                    ) : (
+                      <button
+                        className="secondary small-button"
+                        onClick={() => queueAll([cv.id])}
+                      >
+                        Préparer l’e-mail
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+/* ---------- Étape 5 : présences et incidents ---------- */
+
+function PresenceStep({ plan, refresh, closed, go }: Ctx) {
+  const [exam, setExam] = useState("");
+  const a = useAction();
+  if (!plan.affectations.length)
+    return (
+      <Missing
+        text="Inscrivez d’abord des candidats aux épreuves."
+        action="Aller à l’étape 3"
+        onClick={() => go(2)}
+      />
+    );
+  const rows = plan.affectations.filter((x) => !exam || x.epreuve_id === exam);
+  return (
+    <section className="panel">
+      <h2 className="with-help">
+        Présences le jour de l’épreuve
+        <Help text="Indiquez pour chaque candidat s’il était présent ou absent. Si un problème survient (retard, malaise, incident de salle…), signalez-le." />
+      </h2>
+      <Feedback {...a} />
+      {plan.epreuves.length > 1 && (
+        <Field
+          label="Épreuve"
+          help="Affichez seulement les candidats d’une épreuve."
+        >
+          <select value={exam} onChange={(e) => setExam(e.target.value)}>
+            <option value="">Toutes les épreuves</option>
+            {plan.epreuves.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.libelle}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Candidat</th>
+              <th>Épreuve et horaire</th>
+              <th>
+                <span className="with-help">
+                  Présence
+                  <Help text="Cliquez sur « Présent » ou « Absent ». Pour corriger un choix déjà enregistré, il faudra indiquer pourquoi." />
+                </span>
+              </th>
+              <th>Incidents</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((x) => (
+              <PresenceRow
+                key={x.id}
+                assignment={x}
+                closed={closed}
+                action={a}
+                refresh={refresh}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+function PresenceRow({
+  assignment: x,
+  closed,
+  action: a,
+  refresh,
+}: {
+  assignment: Assignment;
+  closed: boolean;
+  action: ReturnType<typeof useAction>;
+  refresh: () => Promise<unknown>;
+}) {
+  const [correcting, setCorrecting] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [incident, setIncident] = useState(false);
+  const [text, setText] = useState("");
+  const save = (statut: string, motif: string) =>
+    void a.run(
+      async () => {
+        await send("affectations/" + x.id + "/presence", "PUT", {
+          statut,
+          motif,
+        });
+        setCorrecting(null);
+        setReason("");
+        await refresh();
+      },
+      x.candidat + " : " + label(labels.presence, statut).toLowerCase() + ".",
+    );
   return (
     <>
-      <Link href="/concours">← Concours</Link>
-      <p className="eyebrow">COORDINATION EMBA</p>
-      <h1>{r.data?.libelle || "Session de concours"}</h1>
-      <p>{r.data?.campagne}</p>
-      <Loading loading={r.loading || o.loading} error={r.error || o.error} />
-      <nav className="m2-tabs" aria-label="Organisation de la session">
-        {tabs.map((t) => (
-          <button
-            key={t}
-            aria-current={tab === t ? "page" : undefined}
-            onClick={() => setTab(t)}
+      <tr>
+        <td>
+          <strong>{x.candidat}</strong>
+          <small>{x.candidat_code}</small>
+        </td>
+        <td>
+          {x.epreuve}
+          <small>
+            {slotWhen(x.debut, x.fin)} · {x.lieu}
+          </small>
+        </td>
+        <td>
+          <div
+            className="toggle-group"
+            role="group"
+            aria-label={"Présence de " + x.candidat}
           >
-            {t}
-          </button>
-        ))}
-      </nav>
-      {ctx && (
-        <>
-          {ctx.plan.etat === "cloturee" && (
-            <p className="notice">
-              Session clôturée : consultation et exports uniquement.
-            </p>
+            {["present", "absent"].map((s) => (
+              <button
+                key={s}
+                type="button"
+                className={"toggle" + (x.presence === s ? " on " + s : "")}
+                aria-pressed={x.presence === s}
+                disabled={closed || a.busy}
+                onClick={() => {
+                  if (x.presence === s) return;
+                  if (!x.presence) save(s, "");
+                  else setCorrecting(s);
+                }}
+              >
+                {labels.presence[s]}
+              </button>
+            ))}
+          </div>
+          {!x.presence && (
+            <small className="m2-muted">Pas encore indiquée</small>
           )}
-          {tab === "Session" && <SessionForm {...ctx} />}{" "}
-          {tab === "Épreuves" && <Exams {...ctx} />}{" "}
-          {tab === "Commissions" && <Commissions {...ctx} />}{" "}
-          {tab === "Créneaux" && <Slots {...ctx} />}{" "}
-          {tab === "Affectations" && <Assignments {...ctx} />}{" "}
-          {["Convocations", "Présences et incidents"].includes(tab) && (
-            <Operations {...ctx} tab={tab} />
-          )}{" "}
-          {tab === "Résultats" && <Results plan={ctx.plan} />}
-        </>
+        </td>
+        <td>
+          {x.incidents.length > 0 && (
+            <small>{x.incidents.length} incident(s)</small>
+          )}
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => setIncident((v) => !v)}
+          >
+            {incident
+              ? "Fermer"
+              : x.incidents.length
+                ? "Voir / signaler"
+                : closed
+                  ? ""
+                  : "Signaler un incident"}
+          </button>
+        </td>
+      </tr>
+      {correcting && (
+        <tr className="edit-row">
+          <td colSpan={4}>
+            <form
+              className="inline-row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                save(correcting, reason);
+              }}
+            >
+              <Field
+                label={
+                  "Pourquoi changer en « " +
+                  labels.presence[correcting] +
+                  " » ?"
+                }
+                help="La présence était déjà enregistrée. Indiquez la raison de la correction : elle est conservée dans l’historique."
+              >
+                <input
+                  required
+                  maxLength={2000}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="Ex. erreur de saisie, arrivé en retard…"
+                />
+              </Field>
+              <div className="form-actions">
+                <button className="primary" disabled={a.busy}>
+                  Confirmer
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setCorrecting(null)}
+                >
+                  Annuler
+                </button>
+              </div>
+            </form>
+          </td>
+        </tr>
+      )}
+      {incident && (
+        <tr className="edit-row">
+          <td colSpan={4}>
+            {x.incidents.map((i) => (
+              <p key={i.id} className="incident">
+                {i.description}
+                <small className="m2-muted">
+                  {i.auteur} · {dateTime(i.date_action)}
+                </small>
+              </p>
+            ))}
+            {!closed && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void a.run(async () => {
+                    await send("affectations/" + x.id + "/incidents", "POST", {
+                      description: text,
+                    });
+                    setText("");
+                    await refresh();
+                  }, "Incident enregistré.");
+                }}
+              >
+                <Field
+                  label="Décrire l’incident"
+                  help="Ce qui s’est passé, en quelques mots : retard, malaise, problème de salle, suspicion de fraude… La date et votre nom sont ajoutés automatiquement."
+                >
+                  <textarea
+                    required
+                    maxLength={4000}
+                    rows={2}
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                  />
+                </Field>
+                <div className="form-actions">
+                  <button className="primary" disabled={a.busy}>
+                    Enregistrer l’incident
+                  </button>
+                </div>
+              </form>
+            )}
+          </td>
+        </tr>
       )}
     </>
   );

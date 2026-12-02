@@ -16,7 +16,7 @@ function createAuth() {
     database: db(),
     secret: process.env.BETTER_AUTH_SECRET,
     baseURL: process.env.BETTER_AUTH_URL,
-    emailAndPassword: { enabled: true, minPasswordLength: 12 },
+    emailAndPassword: { enabled: true, minPasswordLength: 8 },
     advanced: { database: { generateId: "uuid" } },
     session: {
       expiresIn: 60 * 60 * 8,
@@ -67,6 +67,8 @@ export type Actor = {
   roles: string[];
   candidateId: string | null;
   candidateCode: string | null;
+  /** Date de la photo de profil (pour rafraîchir l’image), ou null sans photo. */
+  photoVersion: string | null;
 };
 export async function identity(headers: Headers): Promise<Actor> {
   const session = await auth().api.getSession({ headers });
@@ -74,7 +76,8 @@ export async function identity(headers: Headers): Promise<Actor> {
   const [row] = await query(
     `SELECT u.id,u.name,u.email,c.actif,
     ARRAY(SELECT role FROM compte_role WHERE compte_id=u.id) AS roles,
-    ca.id AS "candidateId",ca.code_candidat AS "candidateCode"
+    ca.id AS "candidateId",ca.code_candidat AS "candidateCode",
+    (SELECT floor(extract(epoch FROM p.modifie_le))::text FROM photo_profil p WHERE p.compte_id=u.id) AS "photoVersion"
     FROM "user" u JOIN compte c ON c.id=u.id LEFT JOIN candidat ca ON ca.compte_id=u.id WHERE u.id=$1`,
     [session.user.id],
   );

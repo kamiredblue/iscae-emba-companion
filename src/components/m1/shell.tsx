@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { createContext, useContext, type ReactNode } from "react";
 import type { Actor } from "@/server/auth";
 import { api } from "./api";
+import { Avatar } from "./avatar";
 const ActorContext = createContext<Actor | null>(null);
 export function useActor() {
   const actor = useContext(ActorContext);
@@ -13,7 +14,12 @@ export function useActor() {
 export function Brand() {
   return (
     <Link href="/" className="brand">
-      <img src="/brand/iscae-logo.png" width="82" height="53" alt="ISCAE" />
+      <img
+        src="/brand/iscae-logo-hd.png"
+        width="82"
+        height="55"
+        alt="Groupe ISCAE"
+      />
       <span>
         ISCAE <span className="brand-divider">/</span> EMBA Companion
       </span>
@@ -33,30 +39,28 @@ export function PortalShell({
   const admin = actor.roles.includes("admin_technique");
   const functional = actor.roles.includes("admin_fonctionnel");
   const evaluator = actor.roles.includes("evaluateur");
-  const links = [
-    ...(admin ? [["/administration", "Comptes et rôles"]] : []),
-    ...(functional
-      ? [
-          ["/configuration/grilles", "Administration fonctionnelle"],
-          ["/configuration/regles", "Règles de calcul"],
-        ]
-      : []),
-    ...(evaluator ? [["/evaluations", "Mes évaluations"]] : []),
-    ...(coordination || actor.roles.includes("candidat")
-      ? [["/espace", "Tableau de bord"]]
+  const candidate = actor.roles.includes("candidat");
+  const links: [string, string][] = [
+    ...(admin
+      ? [["/administration", "Comptes et rôles"] as [string, string]]
       : []),
     ...(coordination
-      ? [
+      ? ([
+          ["/espace", "Accueil"],
           ["/coordination", "Candidatures"],
           ["/concours", "Concours"],
-        ]
+        ] as [string, string][])
+      : candidate
+        ? [["/espace", "Mon espace"] as [string, string]]
+        : []),
+    ...(functional
+      ? [["/configuration", "Grilles et règles"] as [string, string]]
       : []),
-    ...(actor.roles.includes("candidat")
-      ? [
-          ["/espace#dossiers", "Mon dossier"],
-          ["/convocations", "Mes convocations"],
-        ]
+    ...(evaluator
+      ? [["/evaluations", "Mes évaluations"] as [string, string]]
       : []),
+    ...(candidate ? [["/aide", "Poser une question"] as [string, string]] : []),
+    ["/profil", "Mon profil"],
   ];
   return (
     <ActorContext value={actor}>
@@ -64,6 +68,17 @@ export function PortalShell({
         <header className="portal-header">
           <Brand />
           <div className="account">
+            <Link href="/profil" className="account-link" title="Mon profil">
+              <Avatar
+                name={actor.name}
+                src={
+                  actor.photoVersion
+                    ? "/api/v1/me/photo?v=" + actor.photoVersion
+                    : null
+                }
+                size={42}
+              />
+            </Link>
             <span>
               {actor.name}
               <small>
@@ -107,36 +122,23 @@ export function PortalShell({
                 <Link
                   key={href}
                   href={href}
-                  aria-current={path === href ? "page" : undefined}
+                  aria-current={
+                    path === href || path.startsWith(href + "/")
+                      ? "page"
+                      : undefined
+                  }
                 >
                   {label}
                 </Link>
               ))}
-              <Link href="/aide">Assistant simulé</Link>
             </nav>
             <p className="sidebar-note">
               Executive MBA
               <br />
               <strong>ISCAE</strong>
-              <br />
-              Environnement d’essai · données fictives
             </p>
           </aside>
-          <main
-            className={
-              "portal-main" +
-              ([
-                "/concours",
-                "/configuration",
-                "/evaluations",
-                "/convocations",
-              ].some((prefix) => path.startsWith(prefix))
-                ? " m2-page"
-                : "")
-            }
-          >
-            {children}
-          </main>
+          <main className="portal-main">{children}</main>
         </div>
       </div>
     </ActorContext>

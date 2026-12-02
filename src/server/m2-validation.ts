@@ -9,7 +9,10 @@ const ids = z
   .array(id)
   .min(1)
   .max(30)
-  .refine((v) => new Set(v).size === v.length, "Identifiant en double.");
+  .refine(
+    (v) => new Set(v).size === v.length,
+    "Une personne est cochée deux fois.",
+  );
 export const criterionSchema = z
   .object({
     code: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,49}$/),
@@ -20,7 +23,10 @@ export const criterionSchema = z
     commentaireRequis: z.boolean(),
   })
   .strict()
-  .refine((v) => v.noteMax > v.noteMin, "Le maximum doit dépasser le minimum.");
+  .refine(
+    (v) => v.noteMax > v.noteMin,
+    "La note maximum doit être plus grande que la note minimum.",
+  );
 const gridFields = {
   code: z
     .string()
@@ -34,15 +40,15 @@ const uniqueCriteria = (v: { criteres: { code: string }[] }) =>
 export const createGridSchema = z
   .object({ ...gridFields, sourceId: id.optional() })
   .strict()
-  .refine(uniqueCriteria, "Codes de critères en double.");
+  .refine(uniqueCriteria, "Deux critères portent le même nom.");
 export const updateGridSchema = z
   .object({ ...gridFields, revision })
   .strict()
-  .refine(uniqueCriteria, "Codes de critères en double.");
+  .refine(uniqueCriteria, "Deux critères portent le même nom.");
 export const sessionSchema = z
   .object({ campagneId: id, libelle: label, debuteLe: date, finitLe: date })
   .strict()
-  .refine((v) => v.finitLe >= v.debuteLe, "Dates inversées.");
+  .refine((v) => v.finitLe >= v.debuteLe, "La fin doit être après le début.");
 export const updateSessionSchema = z
   .object({
     revision,
@@ -52,7 +58,7 @@ export const updateSessionSchema = z
     etat: z.enum(["preparation", "ouverte", "cloturee"]),
   })
   .strict()
-  .refine((v) => v.finitLe >= v.debuteLe, "Dates inversées.");
+  .refine((v) => v.finitLe >= v.debuteLe, "La fin doit être après le début.");
 export const examSchema = z
   .object({
     libelle: label,
@@ -68,7 +74,10 @@ export const updateCommissionSchema = commissionSchema.extend({ revision });
 export const slotSchema = z
   .object({ commissionId: id, lieu: label, debut: instant, fin: instant })
   .strict()
-  .refine((v) => new Date(v.fin) > new Date(v.debut), "Dates inversées.");
+  .refine(
+    (v) => new Date(v.fin) > new Date(v.debut),
+    "La fin doit être après le début.",
+  );
 export const updateSlotSchema = z
   .object({
     revision,
@@ -78,7 +87,10 @@ export const updateSlotSchema = z
     fin: instant,
   })
   .strict()
-  .refine((v) => new Date(v.fin) > new Date(v.debut), "Dates inversées.");
+  .refine(
+    (v) => new Date(v.fin) > new Date(v.debut),
+    "La fin doit être après le début.",
+  );
 export const assignmentSchema = z
   .object({ candidatureId: id, creneauId: id, evaluateurIds: ids })
   .strict();

@@ -13,13 +13,27 @@ if (
   throw new Error(
     "Recette réservée aux données fictives : DEMO_SEED_ENABLED=true hors production.",
   );
+// La recette vérifie l’assistant simulé, qui n’est utilisé qu’en mode démonstration.
+{
+  const statut = await (
+    await fetchForTest(base + "/api/v1/assistant/statut", {
+      headers: { Cookie: "iscae_demo=1" },
+    })
+  ).json();
+  if (statut.provider !== "simule")
+    throw new Error(
+      "Le mode démonstration est désactivé par l’administrateur : réactivez-le (Comptes et rôles → Mode démonstration) pour lancer la recette M1, qui vérifie l’assistant simulé.",
+    );
+}
 const pool = new Pool({
   connectionString: process.env.DATABASE_ADMIN_URL || process.env.DATABASE_URL,
 });
 const run = randomUUID().slice(0, 8);
 const password = "Emba-Essai-2026!";
 function browser() {
-  const cookies = new Map();
+  // Mode démonstration : l’assistant simulé, aux réponses reproductibles, est vérifié
+  // ici même si le modèle local est configuré (il se vérifie avec test:ollama).
+  const cookies = new Map([["iscae_demo", "1"]]);
   return {
     async request(
       path,

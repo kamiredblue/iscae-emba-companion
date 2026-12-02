@@ -7,8 +7,14 @@ import { createInterface } from "node:readline";
 import {
   applicationReady,
   completed,
+  findOllama,
+  installedModels,
   listening,
   localAddress,
+  modelInstalled,
+  ollamaReady,
+  preloadModel,
+  pullModel,
   startChild,
   stopChild,
   waitFor,
@@ -17,7 +23,7 @@ import {
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 process.chdir(root);
 const require = createRequire(join(root, "package.json"));
-let databaseChild, webChild, config, lock, terminal, shuttingDown;
+let databaseChild, webChild, ollamaChild, config, lock, terminal, shuttingDown;
 let finish;
 const stopped = new Promise((resolve) => {
   finish = resolve;
@@ -105,11 +111,61 @@ async function takeLock() {
   await lock.writeFile(String(process.pid));
   return true;
 }
+/**
+ * Assistant IA local : demarre Ollama s'il ne tourne pas, telecharge le modele
+ * la premiere fois, puis le charge en memoire. Sans Ollama, le site fonctionne :
+ * le chat renvoie vers le formulaire.
+ */
+async function prepareAssistant() {
+  if (process.env.ASSISTANT_PROVIDER !== "ollama") {
+    console.log(
+      "Assistant : mode simule (ASSISTANT_PROVIDER n'est pas ollama).",
+    );
+    return;
+  }
+  const url = (process.env.OLLAMA_URL || "http://127.0.0.1:11434").replace(
+    /\/+$/,
+    "",
+  );
+  const model = process.env.OLLAMA_MODEL || "ministral-3:8b";
+  if (await ollamaReady(url)) console.log("Ollama est deja disponible.");
+  else {
+    const exe = await findOllama();
+    if (!exe) {
+      console.log(
+        "Ollama n'est pas installe : installez-le depuis https://ollama.com puis relancez. En attendant, le site fonctionne et le chat renvoie vers le formulaire.",
+      );
+      return;
+    }
+    console.log("Demarrage d'Ollama (assistant IA local)...");
+    ollamaChild = startChild(exe, ["serve"], {
+      stdio: "ignore",
+      env: { ...process.env, OLLAMA_HOST: new URL(url).host },
+    });
+    await waitFor(() => ollamaReady(url), {
+      children: [ollamaChild],
+      description: "Ollama",
+      timeout: 60000,
+    });
+  }
+  if (!modelInstalled(await installedModels(url), model)) {
+    console.log(
+      "Telechargement du modele " +
+        model +
+        " (environ 6 Go, une seule fois)...",
+    );
+    await pullModel(url, model);
+  }
+  console.log("Chargement du modele " + model + " en memoire...");
+  await preloadModel(url, model, Number(process.env.OLLAMA_NUM_CTX) || 3072);
+  console.log("Assistant IA pret : " + model);
+}
 async function shutdown(code = 0) {
   if (shuttingDown) return shuttingDown;
   shuttingDown = (async () => {
     terminal?.close();
     await stopChild(webChild);
+    await stopChild(ollamaChild);
     if (
       databaseChild &&
       databaseChild.exitCode === null &&
@@ -263,7 +319,18 @@ async function main() {
     await nodeStep("scripts/seed.mjs");
   }
   if (shuttingDown) return;
-  if (await listening(config.host, config.port)) {
+  // L'assistant se prepare pendant le demarrage du site (telechargement eventuel).
+  const assistant = prepareAssistant().catch((error) => {
+    console.log(
+      "\nAssistant IA indisponible : " +
+        error.message +
+        " Le site fonctionne ; le chat renverra vers le formulaire.",
+    );
+  });
+  if (
+    (await listening(config.host, config.port)) ||
+    (await applicationReady(config.url))
+  ) {
     if (!(await applicationReady(config.url)))
       throw new Error(
         "Le port du site est utilise par un autre service. Fermez-le ou adaptez BETTER_AUTH_URL.",
@@ -285,7 +352,8 @@ async function main() {
   }
   console.log("\nSite pret : " + config.url);
   openBrowser(config.url);
-  if (!databaseChild && !webChild) {
+  await assistant;
+  if (!databaseChild && !webChild && !ollamaChild) {
     await shutdown();
     return;
   }

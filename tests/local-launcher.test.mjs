@@ -41,3 +41,10 @@ test("startup stops on a failed service rather than waiting indefinitely", async
   );
   await waitFor(async () => true, { timeout: 50 });
 });
+test("assistant model detection accepts explicit and implicit latest tags", async () => {
+  const { modelInstalled } = await import("../scripts/local-runtime.mjs");
+  assert.equal(modelInstalled(["ministral-3:8b"], "ministral-3:8b"), true);
+  assert.equal(modelInstalled(["llama3:latest"], "llama3"), true);
+  assert.equal(modelInstalled(["qwen3.5:9b"], "ministral-3:8b"), false);
+  assert.equal(modelInstalled([], "ministral-3:8b"), false);
+});

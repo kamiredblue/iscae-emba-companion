@@ -1,5 +1,13 @@
 "use client";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  cloneElement,
+  useCallback,
+  useEffect,
+  useId,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { api } from "../m1/api";
 export type Named = { id: string; libelle: string };
 export type Grid = Named & {
@@ -96,6 +104,38 @@ export type Plan = Session & {
   affectations: Assignment[];
   candidats: { id: string; code: string; name: string }[];
 };
+
+/** Libellés simples pour les états techniques enregistrés en base. */
+export const labels = {
+  session: {
+    preparation: "En préparation",
+    ouverte: "En cours",
+    cloturee: "Terminée",
+  } as Record<string, string>,
+  grille: {
+    brouillon: "Brouillon (modifiable)",
+    publie: "Publiée",
+    retire: "Ancienne version",
+  } as Record<string, string>,
+  evaluation: {
+    brouillon: "À terminer",
+    validee: "Validée",
+  } as Record<string, string>,
+  presence: { present: "Présent", absent: "Absent" } as Record<string, string>,
+  type: { ecrit: "Écrit", oral: "Oral" } as Record<string, string>,
+  envoi: {
+    a_traiter: "E-mail en attente d’envoi",
+    envoye: "E-mail envoyé",
+    echec: "Échec de l’envoi",
+  } as Record<string, string>,
+  regle: {
+    fictive: "Provisoire (non validée par l’ISCAE)",
+    officielle: "Officielle (validée par l’ISCAE)",
+  } as Record<string, string>,
+};
+export const label = (map: Record<string, string>, value?: string | null) =>
+  value ? map[value] || value : "";
+
 export function useResource<T>(path: string | null) {
   const [data, setData] = useState<T | null>(null),
     [error, setError] = useState(""),
@@ -149,23 +189,22 @@ export function useAction() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [message, setMessage] = useState("");
-  async function run(
-    action: () => Promise<unknown>,
-    success = "Enregistré dans PostgreSQL.",
-  ) {
+  async function run(action: () => Promise<unknown>, success = "Enregistré.") {
     setBusy(true);
     setError("");
     setMessage("");
     try {
       await action();
       setMessage(success);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Opération impossible.");
+      return false;
     } finally {
       setBusy(false);
     }
   }
-  return { busy, error, message, run };
+  return { busy, error, message, run, setError, setMessage };
 }
 export function Feedback({
   error,
@@ -183,7 +222,7 @@ export function Feedback({
       )}
       {message && (
         <p className="success" role="status">
-          {message}
+          ✓ {message}
         </p>
       )}
     </>
@@ -198,42 +237,191 @@ export function Loading({
 }) {
   return (
     <>
-      {loading && <p role="status">Chargement…</p>}
+      {loading && (
+        <p role="status" className="muted">
+          Chargement…
+        </p>
+      )}
       <Feedback error={error} />
     </>
   );
 }
+
+/** Petite aide « ? » : s’ouvre au survol, au clavier ou au toucher. */
+export function Help({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <span
+      className={"help" + (open ? " open" : "")}
+      onMouseLeave={() => setOpen(false)}
+    >
+      <button
+        type="button"
+        className="help-button"
+        aria-label="Aide"
+        aria-expanded={open}
+        aria-describedby={id}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        onBlur={() => setOpen(false)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setOpen(false);
+        }}
+      >
+        ?
+      </button>
+      <span role="tooltip" id={id} className="help-bubble">
+        {text}
+      </span>
+    </span>
+  );
+}
+
+/** Libellé + aide « ? » + champ. Le champ reçoit automatiquement l’identifiant du libellé. */
 export function Field({
   label,
+  help,
+  children,
+  hint,
+}: {
+  label: string;
+  help?: string;
+  hint?: ReactNode;
+  children: ReactElement<{ id?: string }>;
+}) {
+  const id = useId();
+  return (
+    <div className="m2-field">
+      <span className="field-label">
+        <label htmlFor={id}>{label}</label>
+        {help && <Help text={help} />}
+      </span>
+      {cloneElement(children, { id })}
+      {hint && <small className="m2-muted">{hint}</small>}
+    </div>
+  );
+}
+/** Groupe de cases ou de boutons radio avec son titre et son aide. */
+export function Group({
+  label,
+  help,
   children,
 }: {
   label: string;
+  help?: string;
   children: ReactNode;
 }) {
   return (
-    <label className="m2-field">
-      <span>{label}</span>
+    <fieldset className="m2-group">
+      <legend>
+        <span className="field-label">
+          {label}
+          {help && <Help text={help} />}
+        </span>
+      </legend>
       {children}
-    </label>
+    </fieldset>
   );
 }
-export function Badge({ children }: { children: ReactNode }) {
-  return <span className="badge">{children}</span>;
+export function Badge({
+  children,
+  tone,
+}: {
+  children: ReactNode;
+  tone?: "ok" | "wait" | "warn";
+}) {
+  return (
+    <span className={"badge" + (tone ? " badge-" + tone : "")}>{children}</span>
+  );
 }
 export const send = <T,>(path: string, method: string, body: unknown) =>
   api<T>(path, { method, body: JSON.stringify(body) });
 export const fd = (form: HTMLFormElement) => new FormData(form);
 export const val = (d: FormData, key: string) => String(d.get(key) || "");
 export const dateOnly = (v: string) => v.slice(0, 10);
-export const dateTime = (v: string) =>
-  new Date(v).toLocaleString("fr-MA", {
+export const dayLabel = (v: string) =>
+  new Date(v.length === 10 ? v + "T12:00:00" : v).toLocaleDateString("fr-FR", {
     timeZone: "Africa/Casablanca",
-    dateStyle: "short",
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+export const dateTime = (v: string) =>
+  new Date(v).toLocaleString("fr-FR", {
+    timeZone: "Africa/Casablanca",
+    dateStyle: "medium",
     timeStyle: "short",
   });
+export const time = (v: string) =>
+  new Date(v).toLocaleTimeString("fr-FR", {
+    timeZone: "Africa/Casablanca",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+/** « lun. 12 janv. 2027 · 09:00 – 12:00 » */
+export const slotWhen = (debut: string, fin: string) =>
+  dayLabel(debut) + " · " + time(debut) + " – " + time(fin);
+/** Date et heure telles qu’elles s’affichent à Casablanca, pour préremplir un formulaire. */
+const casablancaParts = (date: Date) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Casablanca",
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || "00";
+  return {
+    day: get("year") + "-" + get("month") + "-" + get("day"),
+    hm: get("hour") + ":" + get("minute"),
+  };
+};
+export const fromCasablanca = (iso: string) => casablancaParts(new Date(iso));
+/** Convertit un jour et une heure saisis (heure du Maroc) en instant ISO. */
+export function toCasablanca(day: string, hm: string) {
+  const guess = new Date(day + "T" + hm + ":00Z");
+  const shown = casablancaParts(guess);
+  const offset =
+    Date.parse(shown.day + "T" + shown.hm + ":00Z") - guess.getTime();
+  return new Date(guess.getTime() - offset).toISOString();
+}
 export const localInput = (v: string) => {
   const d = new Date(v);
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000)
     .toISOString()
     .slice(0, 16);
 };
+export const grade = (n: number | null | undefined, digits = 2) =>
+  n === null || n === undefined
+    ? "—"
+    : n.toLocaleString("fr-FR", {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: digits,
+      });
+/** Exécute une même opération pour plusieurs éléments et résume les échecs. */
+export async function runEach<T>(
+  items: T[],
+  action: (item: T) => Promise<unknown>,
+  name: (item: T) => string,
+) {
+  const failures: string[] = [];
+  let done = 0;
+  for (const item of items) {
+    try {
+      await action(item);
+      done++;
+    } catch (e) {
+      failures.push(
+        name(item) + " : " + (e instanceof Error ? e.message : "échec"),
+      );
+    }
+  }
+  return { done, failures };
+}

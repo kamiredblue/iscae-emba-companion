@@ -7,6 +7,7 @@ import * as ev from "./m2-evaluations.ts";
 import * as ops from "./m2-operations.ts";
 import * as r from "./m2-results.ts";
 import { convocationPDF, exportResults } from "./m2-exports.ts";
+import { demoRequested } from "./mode-demonstration.ts";
 const rev = z.object({ revision: z.number().int().min(0) }).strict();
 const filters = z.object({
   epreuveId: z.uuid().optional(),
@@ -194,7 +195,8 @@ export async function handleM2(
     return ok({ items: await ops.ownConvocations(actor) });
   if (path[0] === "convocations" && path.length === 3) {
     const id = z.uuid().parse(path[1]);
-    if (path[2] === "pdf" && method === "GET") return convocationPDF(actor, id);
+    if (path[2] === "pdf" && method === "GET")
+      return convocationPDF(actor, id, await demoRequested(request));
     if (path[2] === "envoi" && method === "POST")
       return ok(await ops.queueConvocation(actor, id));
   }
