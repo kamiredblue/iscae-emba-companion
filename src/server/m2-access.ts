@@ -1,12 +1,19 @@
 import type { PoolClient } from "pg";
 import type { Actor } from "./auth.ts";
 import { ensure } from "./errors.ts";
+const roleNames: Record<string, string> = {
+  candidat: "Candidat",
+  coordination: "Coordination EMBA",
+  evaluateur: "Évaluateur",
+  admin_fonctionnel: "Administration fonctionnelle",
+  admin_technique: "Administrateur",
+};
 export function role(actor: Actor, name: string) {
   ensure(
     actor.roles.includes(name),
     403,
     "ROLE_REQUIS",
-    "Rôle requis : " + name,
+    "Accès réservé au rôle : " + (roleNames[name] || name) + ".",
   );
 }
 export async function currentRole(

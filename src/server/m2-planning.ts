@@ -36,7 +36,7 @@ export async function listSessions(actor: Actor, q = "") {
       actor.roles.includes("admin_fonctionnel"),
     403,
     "ROLE_REQUIS",
-    "Accès aux sessions refusé.",
+    "Cet espace est réservé à la coordination.",
   );
   return query(
     "SELECT s.*,c.libelle AS campagne FROM session_concours s JOIN campagne c ON c.id=s.campagne_id WHERE ($2 OR EXISTS(SELECT 1 FROM perimetre_coord p WHERE p.compte_id=$1 AND p.campagne_id=s.campagne_id)) AND s.libelle ILIKE '%'||$3||'%' ORDER BY s.debute_le DESC,s.id LIMIT 200",
@@ -85,7 +85,7 @@ export async function updateSession(
       !outside,
       422,
       "CRENEAUX_HORS_SESSION",
-      "Les dates excluent un créneau existant.",
+      "Un horaire existant tombe en dehors de ces dates. Modifiez d’abord cet horaire.",
     );
     if (input.etat === "cloturee")
       ensure(
@@ -97,7 +97,7 @@ export async function updateSession(
         ).rows[0],
         409,
         "EVALUATIONS_EN_ATTENTE",
-        "Des évaluations sont encore en brouillon.",
+        "Impossible de terminer la session : des notes ne sont pas encore validées par les évaluateurs.",
       );
     const next = (
       await c.query(
@@ -168,7 +168,7 @@ async function publishedGrid(c: PoolClient, id: string | null) {
       ).rows[0],
       422,
       "GRILLE_NON_PUBLIEE",
-      "Choisissez une grille publiée.",
+      "Choisissez une grille de notation publiée.",
     );
 }
 export async function createExam(
@@ -207,7 +207,7 @@ export async function updateExam(
         ).rows[0],
         409,
         "EPREUVE_UTILISEE",
-        "Cette épreuve a des affectations. Créez une autre épreuve pour changer la grille ou le type.",
+        "Des candidats sont déjà inscrits à cette épreuve : sa grille et son type ne peuvent plus changer. Créez une nouvelle épreuve si besoin.",
       );
     if (input.grilleVersionId !== e.grille_version_id)
       await publishedGrid(c, input.grilleVersionId);
@@ -230,7 +230,7 @@ async function evaluators(c: PoolClient, ids: string[]) {
     r.rows.length === ids.length,
     422,
     "EVALUATEUR_INACTIF",
-    "Chaque membre doit être un évaluateur actif.",
+    "Chaque membre du jury doit avoir un compte Évaluateur actif.",
   );
 }
 export async function saveCommission(
@@ -252,7 +252,7 @@ export async function saveCommission(
       ).rows[0],
       409,
       "COMMISSION_DOUBLE",
-      "Ce nom de commission existe déjà.",
+      "Un jury porte déjà ce nom dans cette session.",
     );
     let before = null;
     if (id) {
@@ -273,7 +273,7 @@ export async function saveCommission(
         ).rows[0],
         409,
         "MEMBRE_AFFECTE",
-        "Un membre retiré a déjà une affectation.",
+        "Ce membre doit déjà noter des candidats : il ne peut pas être retiré du jury.",
       );
       // A new member cannot simultaneously belong to another commission on overlapping slots.
       ensure(
@@ -285,7 +285,7 @@ export async function saveCommission(
         ).rows[0],
         422,
         "CHEVAUCHEMENT_EVALUATEUR",
-        "Un évaluateur a déjà un créneau sur cette période.",
+        "Un membre de ce jury a déjà un autre horaire au même moment.",
       );
     }
     const row = id
@@ -338,7 +338,7 @@ export async function saveSlot(
       ).rows[0],
       422,
       "COMMISSION_INCOHERENTE",
-      "La commission appartient à une autre session.",
+      "Ce jury appartient à une autre session.",
     );
     ensure(
       (
@@ -349,7 +349,7 @@ export async function saveSlot(
       ).rows[0]?.ok,
       422,
       "DATES_HORS_SESSION",
-      "Le créneau doit être compris dans les dates de la session (heure de Casablanca).",
+      "L’horaire doit être compris entre le premier et le dernier jour de la session (heure de Casablanca).",
     );
     // Serialize planning across campaigns too: a person cannot sit on simultaneous commissions.
     await c.query("SELECT pg_advisory_xact_lock(861307)");
@@ -362,7 +362,7 @@ export async function saveSlot(
       ).rows[0],
       422,
       "CHEVAUCHEMENT_COMMISSION",
-      "La commission ou un de ses membres a déjà un créneau sur cette période.",
+      "Ce jury (ou l’un de ses membres) a déjà un horaire au même moment.",
     );
     let before = null;
     if (id) {
@@ -383,7 +383,7 @@ export async function saveSlot(
         ).rows[0],
         409,
         "CRENEAU_UTILISE",
-        "Ce créneau a des affectations. Créez un nouveau créneau puis réaffectez les brouillons sans convocation.",
+        "Des candidats sont déjà inscrits sur cet horaire : il ne peut plus être déplacé. Créez un nouvel horaire, puis changez l’horaire des candidats concernés.",
       );
     }
     const row = id
@@ -437,7 +437,7 @@ async function checkAssignment(
       dossier.campagne_id === e.session.campagne_id,
     422,
     "DOSSIER_NON_RECEVABLE",
-    "Le dossier doit être recevable dans la campagne de cette session.",
+    "Seuls les dossiers acceptés (recevables) de cette campagne peuvent être inscrits.",
   );
   const slot = (
     await c.query(
@@ -449,7 +449,7 @@ async function checkAssignment(
     slot,
     422,
     "CRENEAU_INCOHERENT",
-    "Créneau incompatible avec cette épreuve.",
+    "Cet horaire ne correspond pas à cette épreuve.",
   );
   await evaluators(c, evaluatorIds);
   ensure(
@@ -461,7 +461,7 @@ async function checkAssignment(
     ).rows.length === evaluatorIds.length,
     422,
     "EVALUATEUR_HORS_COMMISSION",
-    "Les évaluateurs désignés doivent appartenir à la commission du créneau.",
+    "Les évaluateurs choisis doivent faire partie du jury de cet horaire.",
   );
   ensure(
     !(
@@ -472,7 +472,7 @@ async function checkAssignment(
     ).rows[0],
     422,
     "CHEVAUCHEMENT_CANDIDAT",
-    "Le candidat a déjà une épreuve sur cette période.",
+    "Ce candidat a déjà une autre épreuve au même moment.",
   );
   return slot;
 }
@@ -502,7 +502,7 @@ export async function assignCandidate(
             JSON.stringify([...input.evaluateurIds].sort()),
         409,
         "AFFECTATION_DOUBLE",
-        "Ce dossier est déjà affecté à cette épreuve.",
+        "Ce candidat est déjà inscrit à cette épreuve.",
       );
       return existing;
     }
@@ -511,7 +511,7 @@ export async function assignCandidate(
       e.grille_version_id,
       422,
       "GRILLE_REQUISE",
-      "Associez une grille publiée avant l’affectation.",
+      "Choisissez d’abord une grille de notation pour cette épreuve (étape 1).",
     );
     await checkAssignment(
       c,
@@ -567,7 +567,7 @@ export async function updateAssignment(
       ).rows[0],
       409,
       "AFFECTATION_VERROUILLEE",
-      "Une convocation ou une évaluation validée fige l’affectation. La procédure de replanification reste à valider par l’ISCAE.",
+      "Cette inscription ne peut plus changer : une convocation a déjà été créée ou une note validée. La procédure de changement après convocation reste à définir avec l’ISCAE.",
     );
     const e = await examFor(c, actor, a.epreuve_id);
     await checkAssignment(
@@ -587,7 +587,7 @@ export async function updateAssignment(
       ).rows[0],
       409,
       "NOTES_EXISTANTES",
-      "Un évaluateur ayant commencé la saisie ne peut pas être retiré.",
+      "Cet évaluateur a déjà commencé à noter : il ne peut pas être retiré.",
     );
     await c.query(
       "UPDATE evaluation SET actif=false WHERE affectation_id=$1 AND NOT(evaluateur_id=ANY($2::uuid[]))",

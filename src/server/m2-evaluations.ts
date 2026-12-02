@@ -162,7 +162,7 @@ export async function saveNotes(
           input.motif.trim(),
           422,
           "MOTIF_REQUIS",
-          "Indiquez le motif de correction d’une valeur déjà enregistrée.",
+          "Indiquez pourquoi vous modifiez une note déjà enregistrée.",
         );
       await c.query(
         "INSERT INTO note_critere(evaluation_id,critere_id,grille_version_id,valeur,commentaire) VALUES($1,$2,$3,$4,$5) ON CONFLICT(evaluation_id,critere_id) DO UPDATE SET valeur=EXCLUDED.valeur,commentaire=EXCLUDED.commentaire",

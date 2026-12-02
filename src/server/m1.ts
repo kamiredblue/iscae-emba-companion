@@ -177,7 +177,7 @@ export async function listApplications(
   search: { statut?: string; q?: string; limit: number; cursor?: string },
 ) {
   const rows = await query(
-    `SELECT d.id,d.statut,d.revision,d.cree_le,d.depose_le,c.libelle AS campagne,ca.code_candidat,u.name AS candidate_name,u.email AS candidate_email
+    `SELECT d.id,d.statut,d.revision,d.cree_le,d.depose_le,d.campagne_id,c.libelle AS campagne,ca.code_candidat,u.name AS candidate_name,u.email AS candidate_email,(SELECT floor(extract(epoch FROM p.modifie_le))::text FROM photo_profil p WHERE p.compte_id=ca.compte_id) AS candidate_photo
     FROM candidature d JOIN campagne c ON c.id=d.campagne_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id
     WHERE (d.candidat_id=$1 OR ($2 AND d.statut<>'brouillon' AND EXISTS(SELECT 1 FROM perimetre_coord p WHERE p.compte_id=$3 AND p.campagne_id=d.campagne_id)))
     AND ($4::text IS NULL OR d.statut=$4) AND ($5::text IS NULL OR u.name ILIKE '%'||$5||'%' OR ca.code_candidat ILIKE '%'||$5||'%')
@@ -201,7 +201,7 @@ export async function readApplication(actor: Actor, id: string) {
   return transaction(async (client) => {
     const row = await authorized(client, actor, id, true);
     const { rows: detail } = await client.query(
-      `SELECT c.libelle AS campagne,f.numero AS numero_version,ca.code_candidat,u.name AS candidate_name,u.email AS candidate_email
+      `SELECT c.libelle AS campagne,f.numero AS numero_version,ca.code_candidat,u.name AS candidate_name,u.email AS candidate_email,(SELECT floor(extract(epoch FROM p.modifie_le))::text FROM photo_profil p WHERE p.compte_id=ca.compte_id) AS candidate_photo
       FROM campagne c JOIN formulaire_version f ON f.campagne_id=c.id JOIN candidat ca ON ca.id=$1 JOIN "user" u ON u.id=ca.compte_id WHERE f.id=$2`,
       [row.candidat_id, row.formulaire_version_id],
     );

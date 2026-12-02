@@ -11,6 +11,18 @@ import {
   writable,
 } from "./m1.ts";
 import { validatedAnswers } from "./validation.ts";
+import {
+  asksQuestion,
+  assistantProvider,
+  hasStatement,
+  modelAnswer,
+  modelExtract,
+  ModelUnavailable,
+  preloadModel,
+  questionLanguage,
+  relevantPassages,
+  type Passage,
+} from "./assistant-model.ts";
 
 export const assistantEnabled = () => process.env.ASSISTANT_ENABLED !== "false";
 export async function rateLimit(key: string, max = 30) {
@@ -30,11 +42,42 @@ export async function rateLimit(key: string, max = 30) {
     "Trop de demandes. Réessayez dans une minute.",
   );
 }
-export async function questionAnswer(campaignId: string, message: string) {
-  const sources = await query(
+const NOT_FOUND = {
+  fr: "Je ne trouve pas cette information dans les documents officiels publiés pour cette campagne. Contactez la coordination Executive MBA : elle pourra vous répondre.",
+  en: "I can’t find this information in the official documents published for this campaign. Please contact the Executive MBA coordination team, who will be able to help you.",
+};
+export async function questionAnswer(
+  campaignId: string,
+  message: string,
+  demo = false,
+) {
+  const sources = (await query(
     "SELECT titre,reference,version,contenu FROM source_assistant WHERE campagne_id=$1 AND approuve AND publie_le<=now() ORDER BY reference",
     [campaignId],
-  );
+  )) as Passage[];
+  if (assistantProvider(demo) === "ollama") {
+    try {
+      // Seuls les extraits utiles des sources approuvées et publiées sont transmis.
+      const r = await modelAnswer(message, relevantPassages(sources, message));
+      return {
+        simulation: false,
+        answer: r.found ? r.answer : NOT_FOUND[questionLanguage(message)],
+        sources: r.found
+          ? r.references.map((ref) => {
+              const s = sources.find((x) => x.reference === ref)!;
+              return {
+                title: s.titre,
+                reference: s.reference,
+                version: s.version,
+              };
+            })
+          : [],
+      };
+    } catch (e) {
+      // Modèle indisponible : on revient aux réponses du référentiel sans modèle.
+      if (!(e instanceof ModelUnavailable)) throw e;
+    }
+  }
   const text = message
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -77,7 +120,7 @@ async function updatePending(
   );
   return next;
 }
-export async function resumeAssistant(actor: Actor, id: string) {
+export async function resumeAssistant(actor: Actor, id: string, demo = false) {
   return transaction(async (client) => {
     const row = await authorized(client, actor, id, true);
     ensure(
@@ -106,12 +149,14 @@ export async function resumeAssistant(actor: Actor, id: string) {
         [session.id, id],
       )
     ).rows;
+    preloadModel(demo);
     return {
       id: session.id,
       revision: row.revision,
       question: next?.libelle || null,
       proposals,
       enabled: assistantEnabled(),
+      provider: assistantProvider(demo),
     };
   });
 }
@@ -120,6 +165,7 @@ export async function assistantMessage(
   sessionId: string,
   revision: number,
   message: string,
+  demo = false,
 ) {
   ensure(
     assistantEnabled(),
@@ -128,6 +174,161 @@ export async function assistantMessage(
     "Assistant désactivé. Le formulaire reste disponible.",
   );
   await rateLimit("assistant:" + actor.id, 30);
+  return assistantProvider(demo) === "ollama"
+    ? modelMessage(actor, sessionId, revision, message)
+    : simulatedMessage(actor, sessionId, revision, message);
+}
+type Questions = Awaited<ReturnType<typeof definitions>>;
+/** Insère les propositions à confirmer, fusionnées avec celles de la même révision. */
+async function storeProposals(
+  client: import("pg").PoolClient,
+  sessionId: string,
+  versionId: string,
+  questions: Questions,
+  revision: number,
+  values: Record<string, unknown>,
+) {
+  const previous = (
+    await client.query(
+      `SELECT q.code,p.valeur FROM proposition_assistee p JOIN question_version q ON q.id=p.question_id
+      WHERE p.session_id=$1 AND p.etat='a_confirmer' AND p.revision_base=$2 AND p.expire_le>now() AND q.formulaire_version_id=$3`,
+      [sessionId, revision, versionId],
+    )
+  ).rows;
+  const merged = validatedAnswers(questions, {
+    ...Object.fromEntries(previous.map((p) => [p.code, p.valeur])),
+    ...values,
+  });
+  await client.query(
+    "UPDATE proposition_assistee SET etat='rejetee' WHERE session_id=$1 AND etat='a_confirmer'",
+    [sessionId],
+  );
+  for (const [code, value] of Object.entries(merged))
+    await client.query(
+      "INSERT INTO proposition_assistee(session_id,question_id,valeur,revision_base) VALUES($1,$2,$3::jsonb,$4)",
+      [
+        sessionId,
+        questions.find((q) => q.code === code)!.id,
+        JSON.stringify(value),
+        revision,
+      ],
+    );
+}
+/**
+ * Chemin « modèle local » : contrôles d’accès, appel au modèle sans verrou sur le
+ * dossier (il peut répondre en plusieurs secondes), puis enregistrement des
+ * propositions après une nouvelle vérification de la révision.
+ */
+async function modelMessage(
+  actor: Actor,
+  sessionId: string,
+  revision: number,
+  message: string,
+) {
+  const ctx = await transaction(async (client) => {
+    const session = (
+      await client.query(
+        "SELECT candidature_id FROM session_assistee WHERE id=$1",
+        [sessionId],
+      )
+    ).rows[0];
+    ensure(session, 404, "SESSION_INTROUVABLE", "Session introuvable.");
+    const row = await authorized(client, actor, session.candidature_id);
+    await writable(client, actor, row, revision);
+    const questions = await definitions(client, row.formulaire_version_id);
+    const pending = await updatePending(
+      client,
+      row.id,
+      row.formulaire_version_id,
+    );
+    return { row, questions, pending };
+  });
+  // La syntaxe exacte « code: valeur » reste traitée sans modèle.
+  const explicit = message.split(/\n|;/).some((part) => {
+    const pair = part.match(/^\s*([a-z_]+)\s*:/i);
+    return !!pair && ctx.questions.some((q) => q.code === pair[1]);
+  });
+  if (explicit) return simulatedMessage(actor, sessionId, revision, message);
+  const pendingLabel = ctx.pending?.libelle || null;
+  const asks = asksQuestion(message);
+  let info: Awaited<ReturnType<typeof questionAnswer>> | null = null;
+  let extraction = {
+    values: {} as Record<string, unknown>,
+    ambiguous: [] as string[],
+  };
+  try {
+    if (asks) info = await questionAnswer(ctx.row.campagne_id, message);
+    if (!asks || hasStatement(message))
+      extraction = await modelExtract(
+        message,
+        ctx.questions,
+        ctx.pending ?? null,
+      );
+  } catch (e) {
+    if (!(e instanceof ModelUnavailable)) throw e;
+    return {
+      answer:
+        "L’assistant ne répond pas pour le moment. Vos réponses déjà enregistrées sont conservées : continuez avec le formulaire ou réessayez dans un instant.",
+      sources: [],
+      simulation: false,
+      unavailable: true,
+      question: pendingLabel,
+    };
+  }
+  // Dernier contrôle M1 champ par champ : une valeur invalide est simplement écartée.
+  const values: Record<string, unknown> = {};
+  for (const [code, value] of Object.entries(extraction.values))
+    try {
+      Object.assign(values, validatedAnswers(ctx.questions, { [code]: value }));
+    } catch {
+      // Valeur hors format ou hors bornes : non proposée.
+    }
+  if (Object.keys(values).length)
+    await transaction(async (client) => {
+      const row = await authorized(client, actor, ctx.row.id, true);
+      await writable(client, actor, row, revision);
+      await storeProposals(
+        client,
+        sessionId,
+        row.formulaire_version_id,
+        ctx.questions,
+        revision,
+        values,
+      );
+    });
+  const parts: string[] = [];
+  if (info) parts.push(info.answer);
+  if (Object.keys(values).length)
+    parts.push(
+      "Voici ce que j’ai compris de votre message. Vérifiez et corrigez si besoin, puis confirmez : rien n’est enregistré avant votre confirmation.",
+    );
+  if (extraction.ambiguous.length)
+    parts.push(
+      "Plusieurs valeurs sont possibles pour : " +
+        extraction.ambiguous.join(", ") +
+        ". Pouvez-vous préciser laquelle est la bonne ?",
+    );
+  if (!parts.length)
+    parts.push(
+      "Je n’ai trouvé aucune information à enregistrer dans votre message." +
+        (pendingLabel
+          ? " Pour avancer, répondez à : « " + pendingLabel + " »."
+          : ""),
+    );
+  return {
+    answer: parts.join("\n\n"),
+    sources: info?.sources ?? [],
+    simulation: false,
+    question: pendingLabel,
+  };
+}
+/** Chemin simulé, déterministe : utilisé par défaut et par les recettes automatiques. */
+async function simulatedMessage(
+  actor: Actor,
+  sessionId: string,
+  revision: number,
+  message: string,
+) {
   return transaction(async (client) => {
     const session = (
       await client.query(
@@ -144,7 +345,7 @@ export async function assistantMessage(
       .toLowerCase();
     if (/\?|quelles pieces|quel tarif|quels documents/.test(text))
       return {
-        ...(await questionAnswer(row.campagne_id, message)),
+        ...(await questionAnswer(row.campagne_id, message, true)),
         question:
           (await updatePending(client, row.id, row.formulaire_version_id))
             ?.libelle || null,

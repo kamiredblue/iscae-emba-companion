@@ -81,7 +81,11 @@ export function AssistantPanel({
       <header className="chat-header">
         <div>
           <h2>Assistant de candidature</h2>
-          <p className="muted">Simulation · aucun fournisseur IA connecté</p>
+          <p className="muted">
+            {session?.provider === "ollama"
+              ? "Modèle d’IA local · vos réponses ne quittent pas le serveur"
+              : "Simulation · aucun fournisseur IA connecté"}
+          </p>
         </div>
         <div className="actions">
           <button
@@ -112,7 +116,10 @@ export function AssistantPanel({
         aria-label="Échanges de candidature"
       >
         <div className="chat-bubble">
-          <small>ASSISTANT ISCAE · SIMULÉ</small>
+          <small>
+            ASSISTANT ISCAE
+            {session?.provider === "ollama" ? "" : " · SIMULÉ"}
+          </small>
           <p>
             Le formulaire et cette conversation complètent le même dossier. Les
             valeurs proposées sont enregistrées uniquement après votre
@@ -126,7 +133,16 @@ export function AssistantPanel({
             </strong>
           </p>
         </div>
-        {reply && (
+        {busy && (
+          <div className="chat-bubble thinking" role="status">
+            <p>
+              L’assistant réfléchit…
+              {session?.provider === "ollama" &&
+                " (quelques secondes, jusqu’à une minute au premier message)"}
+            </p>
+          </div>
+        )}
+        {reply && !busy && (
           <div className="chat-bubble" aria-live="polite">
             <p>{reply.answer}</p>
             {reply.sources.map((s) => (
@@ -241,7 +257,7 @@ export function AssistantPanel({
         }}
       >
         <label htmlFor="chat-message" className="visually-hidden">
-          Message à l’assistant simulé
+          Message à l’assistant
         </label>
         <textarea
           id="chat-message"

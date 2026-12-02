@@ -4,6 +4,16 @@ import { AppError, ensure } from "@/server/errors";
 import { answersSchema, revision, uuid } from "@/server/validation";
 import * as m1 from "@/server/m1";
 import { handleM2 } from "@/server/m2-api";
+import { demoRequested, demoSignIn } from "@/server/mode-demonstration";
+import {
+  applicationPhoto,
+  deletePhoto,
+  ownPhoto,
+  readDemoSetting,
+  saveDemoSetting,
+  savePhoto,
+} from "@/server/parametres";
+import { demoProfileKeys } from "@/lib/mode-demonstration";
 import {
   adminCampaigns,
   createManagedAccount,
@@ -15,6 +25,12 @@ import {
   updateAccountSchema,
 } from "@/server/account-validation";
 import {
+  assistantProvider,
+  modelIsLocal,
+  preloadModel,
+} from "@/server/assistant-model";
+import {
+  assistantEnabled,
   assistantMessage,
   confirmationSchema,
   confirmAssistant,
@@ -75,11 +91,29 @@ async function handle(request: Request, context: Context) {
         throw new AppError(400, "JSON_INVALIDE", "Corps JSON invalide.");
       }
     };
+    const image = (photo: { mime: string; contenu: Buffer }) =>
+      new Response(new Uint8Array(photo.contenu), {
+        headers: {
+          "Content-Type": photo.mime,
+          "Content-Disposition": "inline",
+          "Cache-Control": "private, max-age=300",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'",
+        },
+      });
     const ok = (data: unknown, status = 200) =>
       Response.json(data, {
         status,
         headers: { "Cache-Control": "private, no-store" },
       });
+    if (route === "assistant/statut" && method === "GET") {
+      preloadModel(await demoRequested(request));
+      return ok({
+        enabled: assistantEnabled(),
+        provider: assistantProvider(await demoRequested(request)),
+        local: modelIsLocal(),
+      });
+    }
     if (route === "assistant/questions" && method === "POST") {
       await rateLimit("faq-publique", 60);
       const body = z
@@ -89,14 +123,60 @@ async function handle(request: Request, context: Context) {
         })
         .strict()
         .parse(await json());
-      return ok(await questionAnswer(body.campagneId, body.message));
+      return ok(
+        await questionAnswer(
+          body.campagneId,
+          body.message,
+          await demoRequested(request),
+        ),
+      );
     }
     if (route === "campagnes/ouvertes" && method === "GET")
       return ok({ items: await m1.openCampaigns() });
+    if (route === "mode-demonstration/connexion" && method === "POST")
+      return await demoSignIn(
+        request,
+        z
+          .object({ profil: z.enum(demoProfileKeys) })
+          .strict()
+          .parse(await json()).profil,
+      );
     const actor = await identity(request.headers);
     const m2Response = await handleM2(request, path, actor, json, ok);
     if (m2Response) return m2Response;
     if (route === "me" && method === "GET") return ok(actor);
+    // Paramètre de l’administrateur : affichage du mode démonstration.
+    if (route === "admin/parametres" && method === "GET")
+      return ok(await readDemoSetting(actor));
+    if (route === "admin/parametres/mode-demonstration" && method === "PUT")
+      return ok(
+        await saveDemoSetting(
+          actor,
+          z
+            .object({ actif: z.boolean() })
+            .strict()
+            .parse(await json()).actif,
+        ),
+      );
+    // Photo de profil du compte connecté.
+    if (route === "me/photo" && method === "GET")
+      return image(await ownPhoto(actor));
+    if (route === "me/photo" && method === "DELETE")
+      return ok(await deletePhoto(actor));
+    if (route === "me/photo" && method === "POST") {
+      const bytes = await limitedBody(request, 3 * 1024 * 1024);
+      const form = await new Response(new Uint8Array(bytes), {
+        headers: { "Content-Type": request.headers.get("content-type") || "" },
+      }).formData();
+      const file = form.get("photo");
+      ensure(
+        file instanceof File,
+        400,
+        "FICHIER_REQUIS",
+        "Choisissez une photo.",
+      );
+      return ok(await savePhoto(actor, file), 201);
+    }
     if (route === "admin/campagnes" && method === "GET")
       return ok({ items: await adminCampaigns(actor) });
     if (route === "admin/comptes" && method === "GET") {
@@ -163,6 +243,8 @@ async function handle(request: Request, context: Context) {
     }
     if (path[0] === "candidatures" && path[1]) {
       const id = uuid.parse(path[1]);
+      if (path.length === 3 && path[2] === "photo" && method === "GET")
+        return image(await applicationPhoto(actor, id));
       if (path.length === 2 && method === "GET")
         return ok(await m1.readApplication(actor, id));
       if (path.length === 2 && method === "PATCH") {
@@ -170,7 +252,9 @@ async function handle(request: Request, context: Context) {
         return ok(await m1.saveAnswers(actor, id, b.revision, b.answers));
       }
       if (path.length === 3 && path[2] === "assistant" && method === "PUT")
-        return ok(await resumeAssistant(actor, id));
+        return ok(
+          await resumeAssistant(actor, id, await demoRequested(request)),
+        );
       if (path.length === 3 && path[2] === "depot" && method === "POST") {
         const b = z
           .object({
@@ -284,7 +368,15 @@ async function handle(request: Request, context: Context) {
           .object({ revision, message: z.string().trim().min(1).max(4000) })
           .strict()
           .parse(await json());
-        return ok(await assistantMessage(actor, id, b.revision, b.message));
+        return ok(
+          await assistantMessage(
+            actor,
+            id,
+            b.revision,
+            b.message,
+            await demoRequested(request),
+          ),
+        );
       }
       if (path[2] === "confirmations" && method === "POST") {
         const b = confirmationSchema.parse(await json());
@@ -304,7 +396,10 @@ async function handle(request: Request, context: Context) {
       return Response.json(
         {
           code: "REQUETE_INVALIDE",
-          message: "Vérifiez les champs de la demande.",
+          // Business refinements carry a readable French message; type errors do not.
+          message:
+            error.issues.find((i) => i.code === "custom")?.message ||
+            "Certaines cases sont vides ou mal remplies. Vérifiez le formulaire puis réessayez.",
           fields: error.issues.map((i) => i.path.join(".")),
         },
         { status: 422 },
@@ -340,10 +435,16 @@ async function handle(request: Request, context: Context) {
       {
         code: "ERREUR_SERVEUR",
         message:
-          "Opération indisponible. Vérifiez la connexion PostgreSQL et les migrations, puis réessayez.",
+          "Opération impossible pour le moment. Réessayez dans un instant ; si le problème continue, contactez l’administrateur.",
       },
       { status: 500 },
     );
   }
 }
-export { handle as GET, handle as POST, handle as PATCH, handle as PUT };
+export {
+  handle as GET,
+  handle as POST,
+  handle as PATCH,
+  handle as PUT,
+  handle as DELETE,
+};

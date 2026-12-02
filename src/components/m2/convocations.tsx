@@ -1,5 +1,5 @@
 "use client";
-import { useResource, Loading, dateTime } from "./common";
+import { useResource, Loading, slotWhen } from "./common";
 type Convocation = {
   id: string;
   numero: number;
@@ -13,39 +13,42 @@ type Convocation = {
     corps: string;
   };
 };
-export function Convocations() {
+/** Section « Mes convocations » du tableau de bord candidat. */
+export function MyConvocations() {
   const r = useResource<{ items: Convocation[] }>("convocations");
   return (
-    <>
-      <p className="eyebrow">MON CONCOURS</p>
-      <h1>Mes convocations</h1>
-      <p>
-        Retrouvez les convocations générées par la coordination pour votre
-        dossier.
-      </p>
-      <Loading {...r} />
+    <section className="panel" id="convocations">
+      <h2>Mes convocations</h2>
+      <Loading loading={r.loading && !r.data} error={r.error} />
       {r.data?.items.length === 0 && (
-        <section className="panel">
-          <p>Aucune convocation disponible pour le moment.</p>
-        </section>
+        <p className="muted">
+          Aucune convocation pour le moment. Si votre dossier est accepté, la
+          coordination vous convoquera au concours et votre convocation
+          apparaîtra ici.
+        </p>
       )}
-      {r.data?.items.map((c) => (
-        <section className="panel" key={c.id}>
-          <h2>{c.contenu_fige.epreuve}</h2>
-          <p>
-            {c.contenu_fige.session}
-            <br />
-            {dateTime(c.contenu_fige.debut)} → {dateTime(c.contenu_fige.fin)} ·
-            heure de Casablanca
-            <br />
-            {c.contenu_fige.lieu}
-          </p>
-          <p>{c.contenu_fige.corps}</p>
-          <a className="primary" href={"/api/v1/convocations/" + c.id + "/pdf"}>
-            Télécharger ma convocation PDF
-          </a>
-        </section>
-      ))}
-    </>
+      <div className="card-list">
+        {r.data?.items.map((c) => (
+          <article className="dossier-card" key={c.id}>
+            <div>
+              <h3>{c.contenu_fige.epreuve}</h3>
+              <p>
+                {slotWhen(c.contenu_fige.debut, c.contenu_fige.fin)} (heure du
+                Maroc)
+                <br />
+                {c.contenu_fige.lieu}
+              </p>
+              <p className="muted small">{c.contenu_fige.session}</p>
+            </div>
+            <a
+              className="primary"
+              href={"/api/v1/convocations/" + c.id + "/pdf"}
+            >
+              Télécharger ma convocation (PDF)
+            </a>
+          </article>
+        ))}
+      </div>
+    </section>
   );
 }

@@ -106,3 +106,97 @@ export async function stopChild(child) {
     new Promise((resolve) => setTimeout(resolve, 2000)),
   ]);
 }
+
+/* ---------- Assistant : Ollama (modèle d’IA local) ---------- */
+
+/** Chemin de l’exécutable Ollama, ou null s’il n’est pas installé. */
+export async function findOllama(env = process.env) {
+  const { existsSync } = await import("node:fs");
+  const { join, delimiter } = await import("node:path");
+  const exe = process.platform === "win32" ? "ollama.exe" : "ollama";
+  const candidates = [
+    env.OLLAMA_EXE,
+    ...(process.platform === "win32"
+      ? [
+          env.LOCALAPPDATA && join(env.LOCALAPPDATA, "Programs", "Ollama", exe),
+          env.ProgramFiles && join(env.ProgramFiles, "Ollama", exe),
+        ]
+      : []),
+    ...(env.PATH || env.Path || "")
+      .split(delimiter)
+      .filter(Boolean)
+      .map((dir) => join(dir, exe)),
+  ];
+  return candidates.find((path) => path && existsSync(path)) || null;
+}
+export async function ollamaReady(url) {
+  try {
+    const response = await fetch(url + "/api/version", {
+      signal: AbortSignal.timeout(1500),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+/** « ministral-3:8b » ou « ministral-3 » (étiquette latest) figure-t-il parmi les modèles ? */
+export function modelInstalled(names, model) {
+  const wanted = model.includes(":") ? model : model + ":latest";
+  return names.some((name) => name === model || name === wanted);
+}
+export async function installedModels(url) {
+  const response = await fetch(url + "/api/tags", {
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) throw new Error("Ollama ne liste pas ses modeles.");
+  return ((await response.json()).models || []).map((m) => m.name);
+}
+/** Télécharge un modèle en affichant la progression (une seule fois par machine). */
+export async function pullModel(
+  url,
+  model,
+  write = (s) => process.stdout.write(s),
+) {
+  const response = await fetch(url + "/api/pull", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model, stream: true }),
+  });
+  if (!response.ok || !response.body)
+    throw new Error("Telechargement du modele impossible : " + model);
+  const decoder = new TextDecoder();
+  let buffer = "",
+    last = "";
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines.filter(Boolean)) {
+      const event = JSON.parse(line);
+      if (event.error) throw new Error("Ollama : " + event.error);
+      const text =
+        event.total && event.completed
+          ? "  " + Math.floor((event.completed / event.total) * 100) + " %"
+          : "  " + event.status;
+      if (text !== last) write("\r" + text.padEnd(40));
+      last = text;
+    }
+  }
+  write("\n");
+}
+/** Charge le modèle en mémoire vidéo pour que la première réponse soit rapide. */
+export async function preloadModel(url, model, numCtx) {
+  const response = await fetch(url + "/api/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      keep_alive: "30m",
+      options: { num_ctx: numCtx },
+    }),
+    signal: AbortSignal.timeout(180000),
+  });
+  if (!response.ok)
+    throw new Error("Chargement du modele impossible : " + model);
+  await response.json();
+}

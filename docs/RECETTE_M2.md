@@ -60,11 +60,23 @@ Les contraintes composées PostgreSQL empêchent les filiations incohérentes en
 
 Les documents téléchargés sont dans `.local/qa-m2/` (ignoré par Git). Leur contenu PDF a été relu avec pypdf, avec vérification des accents ; l’export de résultats a été rendu par Poppler et inspecté visuellement sans texte coupé. La police WOFF locale est utilisée pour éviter une erreur de sous-ensemble WOFF2 observée pendant la recette. Le classeur téléchargé a été relu et son résultat numérique vérifié.
 
-## Recette navigateur restant à exécuter
+## Recette navigateur — 2 décembre 2026 (interface simplifiée)
 
-**Non exécutée dans cette session** : le navigateur intégré ne présente aucun navigateur connecté et le contrôle Windows retourne une connexion indisponible. L’utilisateur a confirmé que la reconnexion n’était pas encore faite. Les appels HTTP avec cookies séparés ne constituent pas une preuve de clics ou de rendu du site.
+Exécutée par de vrais clics dans Microsoft Edge sans fenêtre, piloté par puppeteer-core, contre le serveur de développement et PostgreSQL local, avec les comptes fictifs du seed. Aucune erreur de console ni d’exception de page n’a été relevée.
 
-Le [README](../README.md#refaire-la-recette-m2) donne les clics exacts : création de l’évaluateur, publication de grille avec le rôle fonctionnel explicite, organisation/affectation par la coordination, brouillon avec rechargement/reconnexion, validation et verrouillage, puis seconde identité évaluateur. Compléter cette recette, le contrôle mobile/clavier et les erreurs affichées une fois le navigateur reconnecté.
+| Parcours | Résultat |
+| --- | --- |
+| Accueil en mode normal | Aucune mention « fictif », « essai » ou « simulé » ; seul le bouton « Activer le mode démonstration » apparaît en bas |
+| Activation du mode démonstration | Bandeau jaune sur toutes les pages, six profils en un clic, changement de profil et sortie (déconnexion) |
+| Coordination, nouvelle session | Création, puis étapes 1 à 5 : épreuve écrite avec grille, Jury A avec Hicham, horaire Salle B12, inscription d’Amal, convocation créée, e-mail mis en file, présence, demande de raison pour corriger la présence, incident |
+| Étape 6 sans règle | Message « Il manque la règle de calcul » |
+| Évaluateur | Liste filtrée, brouillon enregistré, raison exigée pour modifier une note enregistrée, validation avec enregistrement automatique, verrouillage |
+| Administration fonctionnelle | Règle provisoire publiée ; nouvelle grille créée (codes générés), deux critères, brouillon enregistré puis publiée |
+| Résultats | Note finale calculée et affichée (16/20 avec la grille d’exemple), exports proposés |
+| Candidate Amal | Convocation visible et téléchargeable dans « Mon espace » |
+| Candidate Salma, coordination M1, administrateur | Aides « ? » visibles au survol, dossier, pièces, liste et dossier de coordination, création de compte avec aide par rôle |
+
+Recettes HTTP rejouées après la refonte : `test:m2`, `test:m1` et `test:accounts` réussies ; `npm test` (12 tests), `typecheck` et compilation de production isolée réussis. Restent à contrôler manuellement : lecteur d’écran, navigation complète au clavier et rendu sur un vrai téléphone.
 
 ## Limites explicites
 

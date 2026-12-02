@@ -64,7 +64,7 @@ export async function publishRule(
           JSON.stringify(Object.keys(input.coefficients).sort()),
       422,
       "COEFFICIENTS_INCOMPLETS",
-      "Un coefficient est requis pour chacune des épreuves de cette session, et uniquement celles-ci.",
+      "Indiquez un poids pour chaque épreuve de la session (rechargez la page si une épreuve vient d’être ajoutée).",
     );
     const numero = Number(
       (

@@ -4,6 +4,8 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { Brand } from "./shell";
 import { api } from "./api";
+import { Field } from "../m2/common";
+import "@fontsource/playfair-display/700.css";
 export function AuthForm({ register = false }: { register?: boolean }) {
   const router = useRouter();
   const [error, setError] = useState("");
@@ -27,7 +29,7 @@ export function AuthForm({ register = false }: { register?: boolean }) {
     } catch {
       setError(
         register
-          ? "Inscription impossible. Vérifiez l’adresse et choisissez un mot de passe d’au moins 12 caractères. Si ce compte existe déjà, connectez-vous."
+          ? "Inscription impossible. Vérifiez l’adresse et choisissez un mot de passe d’au moins 8 caractères. Si ce compte existe déjà, connectez-vous."
           : "Connexion impossible. Vérifiez votre adresse e-mail et votre mot de passe.",
       );
     } finally {
@@ -53,42 +55,58 @@ export function AuthForm({ register = false }: { register?: boolean }) {
             l’instruction de votre dossier dans un espace personnel.
           </p>
           <p className="gold-rule">
-            Un même dossier, avec le formulaire ou l’assistant simulé.
+            Un même dossier, à remplir avec le formulaire ou avec l’assistant.
           </p>
         </section>
         <section className="panel auth-panel">
           <p className="eyebrow">ESPACE PERSONNEL</p>
           <h2>{register ? "Créer mon compte" : "Se connecter"}</h2>
           <p className="muted">
-            Utilisez des données fictives pour les essais.
+            {register
+              ? "Quelques secondes suffisent. Vous pourrez ensuite remplir votre dossier à votre rythme."
+              : "Entrez l’adresse e-mail et le mot de passe choisis à l’inscription."}
           </p>
           <form onSubmit={submit} key={register ? "inscription" : "connexion"}>
             {register && (
-              <label>
-                Nom et prénom
+              <Field
+                label="Nom et prénom"
+                help="Votre nom complet, tel qu’il apparaîtra sur votre dossier."
+              >
                 <input
                   name="name"
                   required
                   maxLength={150}
                   autoComplete="name"
                 />
-              </label>
+              </Field>
             )}
-            <label>
-              Adresse e-mail
+            <Field
+              label="Adresse e-mail"
+              help={
+                register
+                  ? "Une adresse que vous consultez : elle servira à vous connecter et à recevoir les messages de la coordination."
+                  : "L’adresse utilisée lors de votre inscription."
+              }
+            >
               <input name="email" type="email" required autoComplete="email" />
-            </label>
-            <label>
-              Mot de passe
+            </Field>
+            <Field
+              label="Mot de passe"
+              help={
+                register
+                  ? "Au moins 8 caractères. Astuce : une petite phrase facile à retenir, par exemple « MonMBA-2027 »."
+                  : "Le mot de passe choisi à l’inscription (8 caractères minimum)."
+              }
+            >
               <input
                 name="password"
                 type="password"
                 required
-                minLength={12}
+                minLength={8}
                 maxLength={128}
                 autoComplete={register ? "new-password" : "current-password"}
               />
-            </label>
+            </Field>
             {register && (
               <p className="small muted">
                 Votre compte vous permet de préparer, enregistrer et suivre

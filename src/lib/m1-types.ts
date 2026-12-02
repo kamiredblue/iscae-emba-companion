@@ -1,3 +1,15 @@
+/** Champ d’un élément de rubrique répétable (une expérience, une formation…). */
+export type GroupField = {
+  code: string;
+  libelle: string;
+  type: "texte" | "nombre" | "date";
+  obligatoire?: boolean;
+  min?: number;
+  max?: number;
+  aide?: string;
+  /** Texte affiché au récapitulatif quand le champ est vide (ex. « en poste »). */
+  siVide?: string;
+};
 export type Question = {
   id: string;
   code: string;
@@ -5,7 +17,17 @@ export type Question = {
   rubrique: string;
   type: string;
   obligatoire: boolean;
-  options: { min?: number; max?: number; maxLength?: number; choix?: string[] };
+  options: {
+    min?: number;
+    max?: number;
+    maxLength?: number;
+    choix?: string[];
+    /** Rubrique répétable : champs de chaque élément, libellés du bouton « + ». */
+    champs?: GroupField[];
+    element?: string;
+    ajout?: string;
+    maxElements?: number;
+  };
   ordre: number;
 };
 export type Category = {
@@ -40,6 +62,8 @@ export type Application = {
   candidate_name: string;
   candidate_email: string;
   code_candidat: string;
+  /** Date de la photo de profil du candidat, ou null. */
+  candidate_photo?: string | null;
   editable: boolean;
   questions: Question[];
   categories: Category[];
@@ -75,10 +99,12 @@ export type AssistantState = {
   question: string | null;
   proposals: Proposal[];
   enabled: boolean;
+  /** « simule » : réponses programmées ; « ollama » : modèle d’IA local. */
+  provider?: "simule" | "ollama";
 };
 export const statusLabels: Record<string, string> = {
   brouillon: "Brouillon",
-  soumis: "Soumis",
+  soumis: "Déposé",
   en_verification: "En vérification",
   incomplet: "Complément demandé",
   recevable: "Recevable",
