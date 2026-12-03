@@ -8,6 +8,8 @@ import * as ops from "./m2-operations.ts";
 import * as r from "./m2-results.ts";
 import { convocationPDF, exportResults } from "./m2-exports.ts";
 import { demoRequested } from "./mode-demonstration.ts";
+import * as adm from "./admissions.ts";
+import { sendConvocation } from "./notifications.ts";
 const rev = z.object({ revision: z.number().int().min(0) }).strict();
 const filters = z.object({
   epreuveId: z.uuid().optional(),
@@ -28,6 +30,14 @@ export async function handleM2(
     .string()
     .max(100)
     .parse(search.get("q") || "");
+  if (route === "me/admissions" && method === "GET")
+    return ok(await adm.myAdmissions(actor));
+  if (path[0] === "admissions" && path.length === 3 && path[2] === "lettre" && method === "GET")
+    return adm.admissionLetter(
+      actor,
+      z.uuid().parse(path[1]),
+      await demoRequested(request),
+    );
   if (route === "concours/options" && method === "GET")
     return ok(await p.planningOptions(actor));
   if (route === "grilles" && method === "GET")
@@ -116,6 +126,17 @@ export async function handleM2(
           method === "POST",
         ),
       );
+    if (path.length === 3 && path[2] === "admissions" && method === "GET")
+      return ok(await adm.listAdmissions(actor, id));
+    if (path.length === 3 && path[2] === "admissions" && method === "POST")
+      return ok(
+        await adm.admit(
+          actor,
+          id,
+          adm.admissionSchema.parse(await json()),
+          await demoRequested(request),
+        ),
+      );
     if (path.length === 3 && path[2] === "export" && method === "GET")
       return exportResults(
         actor,
@@ -197,8 +218,15 @@ export async function handleM2(
     const id = z.uuid().parse(path[1]);
     if (path[2] === "pdf" && method === "GET")
       return convocationPDF(actor, id, await demoRequested(request));
-    if (path[2] === "envoi" && method === "POST")
-      return ok(await ops.queueConvocation(actor, id));
+    if (path[2] === "envoi" && method === "POST") {
+      const b = z
+        .object({ renvoyer: z.boolean().default(false) })
+        .strict()
+        .parse(await json());
+      return ok(
+        await sendConvocation(actor, id, await demoRequested(request), b.renvoyer),
+      );
+    }
   }
   if (route === "evaluations" && method === "GET")
     return ok({

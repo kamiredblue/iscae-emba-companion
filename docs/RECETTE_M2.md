@@ -78,6 +78,33 @@ Exécutée par de vrais clics dans Microsoft Edge sans fenêtre, piloté par pup
 
 Recettes HTTP rejouées après la refonte : `test:m2`, `test:m1` et `test:accounts` réussies ; `npm test` (12 tests), `typecheck` et compilation de production isolée réussis. Restent à contrôler manuellement : lecteur d’écran, navigation complète au clavier et rendu sur un vrai téléphone.
 
+## Recette — 2 décembre 2026 (soir) : exports, admissions, sélection
+
+Jouée sur une **base séparée** (`emba_qa`) et un serveur de production isolé (port 3100), pour ne pas ajouter de données de recette dans la base de travail.
+
+| Parcours | Résultat |
+| --- | --- |
+| Exports | CSV (`;`, décimales à virgule), Excel en trois onglets (« Résultats » avec note finale lue par la recette, « Détail par épreuve », « Synthèse ») et PDF paysage paginé avec podium, raisons d’attente et filigrane « PROVISOIRE » |
+| Admission | La coordination coche Amal et confirme : lettre figée `EMBA-ADM-…`, état « adresse d’essai : pas d’envoi » ; second envoi sans doublon ; candidat hors session refusé (422) ; coordination hors périmètre refusée (404) ; autre candidat refusé (403) |
+| Candidate Amal | Bandeau « Félicitations » et lettre d’acceptation PDF téléchargeable dans « Mon espace » |
+| Assistant de sélection | « les candidats recevables avec au moins 2 ans d’xp » : critères affichés en étiquettes, 1 dossier trouvé avec la raison, liste CSV |
+| Chat du dossier (Ollama) | « J’ai un master en finance de l’université Hassan II, obtenu en 2018 » : trois valeurs proposées dans la carte de confirmation, enregistrées, puis question suivante |
+| Aide publique | Suggestion « Quelles pièces dois-je fournir ? » : réponse avec source citée |
+
+`test:m2` (avec le nouveau contrôle des admissions), `test:m1`, `test:accounts` et `npm test` (21 tests, dont 7 pour la lecture des demandes de sélection) réussis. L’envoi réel d’un e-mail Gmail n’a pas été joué : la connexion SMTP est refusée tant qu’un mot de passe d’application Google n’est pas configuré.
+
+## Recette — 3 décembre 2026 : e-mails de convocation et de décision
+
+| Parcours | Résultat |
+| --- | --- |
+| Connexion SMTP du compte d’envoi (Gmail, mot de passe d’application) | Acceptée |
+| Convocation envoyée à une adresse d’essai | État « adresse d’essai : pas d’envoi », second clic sans nouvel envoi |
+| Décision « non retenu » après une admission | Ignorée : la décision enregistrée reste « admis » |
+| Courriers et e-mails (tests unitaires) | Admission et réponse négative personnalisées, aucune note, nom échappé dans le HTML, PDF valides |
+| Aperçus réels (`npm run mail:apercu`) | Convocation écrite, convocation orale (PDF joint), admission et réponse négative reçues sur l’adresse de relecture |
+
+`test:m2`, `test:m1` et `npm test` (28 tests) réussis sur la base `emba_qa`.
+
 ## Limites explicites
 
 - Règles et barèmes du seed et de la recette fictifs, aucune règle officielle supposée. Les politiques d’absence, incidents, corrections après validation, replanification, quorum, admission et départage nécessitent les décisions ISCAE (L1 §12, L2 §15).

@@ -6,6 +6,7 @@ import { api } from "./api";
 import { AnswerValue, QuestionField } from "./questions";
 import { Avatar } from "./avatar";
 import { AssistantPanel } from "./assistant-panel";
+import { fileSize, PieceUpload } from "./piece-upload";
 import { Field, Help } from "../m2/common";
 
 /** Ce que contient chaque pièce, en mots simples. */
@@ -223,7 +224,77 @@ export function ApplicationWorkspace({
           Ce dossier est en lecture seule.
         </p>
       )}
-      {!coordination && (
+      {writable && (
+        <section className="fill-ways" aria-label="Deux façons de remplir votre dossier">
+          <div className="fill-ways-head">
+            <span className="fill-ways-badge">2 façons de remplir</span>
+            <p>
+              <strong>Choisissez la façon qui vous convient.</strong> Les deux
+              remplissent le même dossier : passez de l’une à l’autre quand vous
+              voulez, rien n’est perdu.
+            </p>
+          </div>
+          <div className="fill-ways-options">
+            <Link
+              href={base}
+              className="fill-way"
+              aria-current={mode === "form" ? "page" : undefined}
+            >
+              <span className="fill-way-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="4" y="3" width="16" height="18" rx="2.5" />
+                  <path d="M8 8h8M8 12h8M8 16h5" />
+                </svg>
+              </span>
+              <span className="fill-way-text">
+                <strong>Le formulaire</strong>
+                <small>Rubrique par rubrique, à votre rythme.</small>
+              </span>
+              <em className={mode === "form" ? "here" : "go"}>
+                {mode === "form" ? "Vous êtes ici" : "Ouvrir"}
+              </em>
+            </Link>
+            <span className="fill-ways-or" aria-hidden="true">
+              ou
+            </span>
+            <Link
+              href={base + "/assistant"}
+              className="fill-way"
+              aria-current={mode === "assistant" ? "page" : undefined}
+              onClick={(e) => {
+                if (
+                  dirty &&
+                  !window.confirm("Quitter les modifications non enregistrées ?")
+                )
+                  e.preventDefault();
+              }}
+            >
+              <span className="fill-way-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l1-4.2A8 8 0 1 1 20 12Z" />
+                  <path d="M9 11h.01M12 11h.01M15 11h.01" />
+                </svg>
+              </span>
+              <span className="fill-way-text">
+                <strong>La conversation avec l’assistant</strong>
+                <small>Il vous pose les questions une par une.</small>
+              </span>
+              <em className={mode === "assistant" ? "here" : "go"}>
+                {mode === "assistant" ? "Vous êtes ici" : "Essayer"}
+              </em>
+            </Link>
+          </div>
+          <button
+            type="button"
+            className="fill-ways-submit"
+            aria-current={tab === "Récapitulatif" ? "step" : undefined}
+            onClick={() => setTab("Récapitulatif")}
+          >
+            Vérifier et déposer →
+          </button>
+        </section>
+      )}
+      {!coordination && !writable && (
         <nav className="mode-nav" aria-label="Mode de candidature">
           <Link href={base} aria-current={mode === "form" ? "page" : undefined}>
             Remplir le formulaire
@@ -291,65 +362,38 @@ export function ApplicationWorkspace({
                             }
                           />
                         </h3>
-                        <p className="small muted">
-                          PDF ou photo (PNG, JPEG) ·{" "}
-                          {Math.round(c.max_octets / 1048576)} Mo maximum
-                        </p>
-                        {p ? (
-                          <p>
-                            <a
-                              className="file-link"
-                              href={`/api/v1/pieces/${p.id}/contenu`}
-                            >
-                              {p.nom_original}
-                            </a>{" "}
-                            <span className="badge">
-                              {p.etat_verification === "conforme"
-                                ? "Vérifiée ✓"
-                                : p.etat_verification === "a_remplacer"
-                                  ? "À remplacer"
-                                  : "Pas encore vérifiée"}
-                            </span>
-                          </p>
-                        ) : (
-                          <p className="muted">À joindre</p>
+                        {pieceHelp[c.code] && (
+                          <p className="small muted">{pieceHelp[c.code]}</p>
                         )}
-                        {p?.commentaire && <p>{p.commentaire}</p>}
+                        {p?.commentaire && (
+                          <p className="pu-comment">{p.commentaire}</p>
+                        )}
                       </div>
-                      {writable && (
-                        <label className="upload-label">
-                          {p ? "Remplacer le fichier" : "Joindre un fichier"}
-                          <input
-                            type="file"
-                            aria-label={
-                              (p ? "Remplacer " : "Joindre ") + c.libelle
-                            }
-                            disabled={busy || dirty}
-                            accept={c.formats.join(",")}
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = "";
-                              if (!file) return;
-                              if (file.size > c.max_octets) {
-                                setError(
-                                  "Fichier trop volumineux (5 Mo maximum).",
-                                );
-                                return;
-                              }
-                              void work(async () => {
-                                const form = new FormData();
-                                form.set("revision", String(dossier.revision));
-                                form.set("categorieId", c.id);
-                                form.set("fichier", file);
-                                await api(`candidatures/${id}/pieces`, {
-                                  method: "POST",
-                                  body: form,
-                                });
-                              }, "Pièce enregistrée.");
-                            }}
-                          />
-                        </label>
-                      )}
+                      <PieceUpload
+                        category={c}
+                        piece={p}
+                        writable={writable}
+                        blocked={
+                          dirty
+                            ? "Enregistrez d’abord vos réponses (bouton « Enregistrer le brouillon ») pour joindre un fichier."
+                            : busy
+                              ? "Patientez un instant…"
+                              : undefined
+                        }
+                        onUpload={async (file) => {
+                          const form = new FormData();
+                          form.set("revision", String(dossier.revision));
+                          form.set("categorieId", c.id);
+                          form.set("fichier", file);
+                          await api(`candidatures/${id}/pieces`, {
+                            method: "POST",
+                            body: form,
+                          });
+                          setError("");
+                          await load();
+                          setNotice("Pièce « " + c.libelle + " » enregistrée.");
+                        }}
+                      />
                       {coordination &&
                         p &&
                         data.statut === "en_verification" && (
@@ -429,11 +473,14 @@ export function ApplicationWorkspace({
                     .map((c) => (
                       <li key={c.id}>
                         {c.libelle} :{" "}
-                        {data.pieces.some(
-                          (p) => p.categorie_version_id === c.id,
-                        )
-                          ? "jointe"
-                          : "manquante"}
+                        {(() => {
+                          const p = data.pieces.find(
+                            (p) => p.categorie_version_id === c.id,
+                          );
+                          return p
+                            ? `jointe (${p.nom_original}, ${fileSize(Number(p.octets))})`
+                            : "manquante";
+                        })()}
                       </li>
                     ))}
                 </ul>

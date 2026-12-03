@@ -18,6 +18,7 @@ import {
   type Exam,
 } from "./common";
 import type { ResultRow } from "@/server/m2-results";
+import { Admissions } from "./admissions";
 export type Rule = {
   id: string;
   numero: number;
@@ -297,6 +298,9 @@ export function Results({
           </div>
         )}
       </section>
+      {r.data && !exam && !commission && !candidate && (
+        <Admissions plan={plan} rows={r.data.items} />
+      )}
     </>
   );
 }

@@ -59,13 +59,13 @@ Ouvrir [http://localhost:3000](http://localhost:3000), puis « Se connecter ». 
 | `evaluateur2@example.test`  | Deuxième évaluateur pour vérifier l’isolation              |
 | `concours@example.test`     | Amal, candidat avec un dossier M1 recevable fictif pour M2 |
 
-Mot de passe fictif commun : **`Emba-Essai-2026!`**. Les trois comptes M1 et l’administrateur sont conservés ; quatre comptes complètent la recette M2. Ne pas utiliser ces identifiants pour des données réelles. Les anciens comptes, mots de passe et dossiers déjà présents ne sont pas réinitialisés.
+Mot de passe commun de tous les comptes de ce poste : **`00000000`** (huit zéros, pour simplifier les essais). Les trois comptes M1 et l’administrateur sont conservés ; quatre comptes complètent la recette M2. Ne pas utiliser ces identifiants pour des données réelles. Les anciens comptes, mots de passe et dossiers déjà présents ne sont pas réinitialisés.
 
 L’inscription est disponible sur [Créer un compte](http://localhost:3000/inscription), depuis l’accueil et depuis la connexion. Saisir le nom, l’e-mail et un mot de passe de 8 caractères minimum : le compte candidat et son profil sont créés en PostgreSQL, puis la personne rejoint son espace. L’inscription publique attribue uniquement le rôle candidat, sans privilège administratif dérivé du navigateur.
 
 ### Compte administrateur
 
-Se connecter sur `/connexion` avec **`admin@example.test` / `Emba-Essai-2026!`**. L’administrateur arrive sur `/administration`, où il peut rechercher les comptes, créer un candidat ou un compte avec des rôles explicites, activer/désactiver un compte, et attribuer les campagnes autorisées à la coordination. Un compte créé par l’administrateur peut ensuite utiliser la connexion normale du site.
+Se connecter sur `/connexion` avec **`admin@example.test` / `00000000`**. L’administrateur arrive sur `/administration`, où il peut rechercher les comptes, créer un candidat ou un compte avec des rôles explicites, activer/désactiver un compte, et attribuer les campagnes autorisées à la coordination. Un compte créé par l’administrateur peut ensuite utiliser la connexion normale du site.
 
 Les changements de droits sont transactionnels et audités, avec contrôle de révision. La désactivation révoque les sessions du compte. Le site empêche de supprimer son propre accès administrateur ou le dernier administrateur actif. Le rôle technique seul n’autorise ni l’instruction M1, ni l’organisation du concours, ni la configuration des grilles, ni la saisie de notes. Les rôles sont explicites et cumulatifs. Pour tester toutes les fonctions avec un même compte, lui attribuer dans **Comptes et rôles** `admin_fonctionnel`, `coordination` et ses campagnes, et `evaluateur` si nécessaire ; les évaluations doivent toujours lui être affectées. Le seed refuse de promouvoir une adresse de recette déjà utilisée sans le rôle privilégié attendu.
 
@@ -75,9 +75,9 @@ Le complément M2 du seed ajoute la grille publiée `ESSAI-M2` (analyse sur 20, 
 
 ## Page d’accueil
 
-L’accueil présente l’Executive MBA avec les informations publiées sur le [site officiel du Groupe ISCAE](https://groupeiscae.ma/fr/executive-mba/) : programme en bref, chiffres clés (24 mois, n°3 en Afrique au classement Eduniversal 2021, 5 ans d’expérience minimum, accréditation AMBA depuis 2017), présentation et objectifs, temps forts du cursus, rythme, conditions d’accès, sélection, pièces, frais et durée, ainsi qu’un lien vers l’[album de la promotion](https://digitalpublishing.cloud/EMBA-ISCAE-/). Le site officiel fait foi en cas de différence ; le lien vers ce site figure en bas de page.
+L’accueil est celui du **portail de candidature**, pas une copie du site officiel : héros bleu nuit avec un aperçu animé d’un dossier qui se remplit, chiffres clés, **test d’éligibilité interactif** (diplôme, années d’expérience, projet ; résultat indicatif), parcours en deux couloirs (« en ligne, à votre rythme » puis « la sélection avec le jury », jusqu’à la lettre d’admission), grille « Ce que vous allez vivre », aperçu animé de l’assistant, questions fréquentes en accordéon et appel final. Les faits (24 mois, vendredi 15h–22h et samedi 9h–17h, conditions, frais, AMBA, Eduniversal 2021) viennent du [site officiel du Groupe ISCAE](https://groupeiscae.ma/fr/executive-mba/), reformulés ; le site officiel fait foi et son lien figure en bas de page, avec l’[album de la promotion](https://digitalpublishing.cloud/EMBA-ISCAE-/).
 
-La candidature est mise en avant : bouton du héros, section « Candidatez en 4 étapes », appel final et bouton « Candidater » flottant pendant le défilement. Les animations (apparition au défilement, compteurs, bandeau défilant, frise, reflets) sont en CSS avec un petit script ; elles se coupent si le système demande de réduire les animations, et le contenu reste visible sans JavaScript. Polices locales : Inter et Playfair Display.
+Animations en CSS avec un petit script (apparition au défilement, compteurs, anneau de progression) ; elles se coupent si le système demande moins de mouvement et le contenu reste lisible sans JavaScript. Polices locales : Inter et Playfair Display.
 
 ## Mode démonstration
 
@@ -156,6 +156,51 @@ La référence, le délai d’accueil, les pièces et les consignes sont **figé
 
 Les logos `public/brand/iscae-logo-hd.png` (blanc et or, fonds sombres, en-tête du site) et `public/brand/iscae-logo-print.png` (bleu et or, impression) sont détourés à partir du logo publié sur [groupeiscae.ma](https://groupeiscae.ma/fr/). Faire confirmer par l’ISCAE la version de logo et la charte à utiliser.
 
+### Exports des résultats
+
+Les boutons **Excel**, **CSV** et **PDF** de l’onglet Résultats produisent un classement par candidat (rang avec ex aequo, note de chaque épreuve, note finale, état, raisons d’attente) :
+
+- **Excel** : onglet « Résultats » (titre, logo, en-têtes bleu nuit, lignes alternées, couleurs selon la note, filtres, volets figés, impression paysage), onglet « Détail par épreuve » (jury, présence, évaluateurs et notes) et onglet « Synthèse » (moyenne, médiane, extrêmes, règle et méthode de calcul).
+- **PDF** : A4 paysage, logo, indicateurs, encadré de la règle, tableau paginé avec en-tête répété, podium, raisons d’attente, filigrane « PROVISOIRE » si la règle n’est pas officielle, numéros de page.
+- **CSV** : séparateur `;`, décimales à virgule et encodage UTF-8 avec BOM, pour Excel en français.
+
+Tous rappellent que le classement est indicatif et ne vaut pas décision d’admission.
+
+### E-mails aux candidats
+
+Trois e-mails partent réellement par SMTP, tous depuis le compte configuré dans `.env.local` (`SMTP_USER` / `MAIL_FROM`). Ils partagent la même présentation (`src/server/mail-templates.ts`) et sont personnalisés : prénom, session, épreuves, dates, lieu, référence. **Aucun ne mentionne de note.**
+
+| Moment | Déclencheur | Contenu |
+| --- | --- | --- |
+| Convocation | Étape 4 « Convocations » → **Envoyer par e-mail** | Épreuve, date, horaire, accueil, lieu, jury (oral), pièces à apporter, consignes ; **convocation PDF jointe** |
+| Admission | Résultats → **Admettre et envoyer les lettres** | Félicitations, épreuves passées, prochaines étapes, bouton vers la lettre d’acceptation |
+| Réponse négative | Résultats → **Ne pas retenir et envoyer la réponse** | Remerciements, décision du jury formulée avec égards, possibilité de candidater à nouveau, bouton vers le courrier |
+
+Le suivi d’envoi (envoyé, échec avec raison, adresse d’essai, démonstration) s’affiche par candidat, avec un bouton « Renvoyer » en cas d’échec. Un message déjà envoyé n’est jamais renvoyé. Les adresses d’essai (`.test`, `example.com`…) ne reçoivent jamais d’e-mail ; en mode démonstration, l’envoi est simulé.
+
+**Relire les e-mails** : `npm run mail:apercu -- relecteur@exemple.ma` envoie un exemplaire de chaque e-mail (données fictives, sujet préfixé « [Aperçu] ») ; `npm run mail:apercu -- --local` écrit seulement les fichiers HTML, texte et PDF dans `.local/apercu-emails/`.
+
+### Décisions et courriers aux candidats
+
+Sous les résultats d’une session, le panneau **Décisions et courriers aux candidats** liste les candidats classés. La coordination **coche elle-même** les candidats retenus par le jury (raccourci « Cocher les N premiers »), clique sur **Admettre et envoyer les lettres**, puis coche les autres (« Tout cocher ») et clique sur **Ne pas retenir et envoyer la réponse**. Pour chaque candidat :
+
+1. la décision est enregistrée une seule fois, avec un courrier figé et une référence `EMBA-ADM-…` (admission) ou `EMBA-REP-…` (réponse) ; table `admission`, migrations 008 et 009, non modifiable ;
+2. le candidat voit dans son espace un bandeau « Félicitations » ou une carte sobre « Réponse du jury », et télécharge son **courrier PDF** (lettre d’acceptation ou réponse à sa candidature) ;
+3. l’e-mail correspondant part. Le courrier n’est pas joint : il se télécharge après connexion.
+
+**Configurer Gmail** (dans `.env.local`, jamais dans le dépôt) :
+
+```
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=465
+SMTP_USER=adresse@gmail.com
+SMTP_PASS=mot-de-passe-d-application
+MAIL_FROM="Executive MBA ISCAE <adresse@gmail.com>"
+APP_URL=http://localhost:3000
+```
+
+Gmail refuse le mot de passe habituel du compte : il faut activer la validation en deux étapes du compte Google, puis créer un **mot de passe d’application** (https://myaccount.google.com/apppasswords, 16 lettres) et le mettre dans `SMTP_PASS`. `APP_URL` est l’adresse mise dans l’e-mail : `localhost` ne fonctionne que sur ce PC ; pour des candidats, utiliser l’adresse publique du site.
+
 ### Refaire la recette M2
 
 PostgreSQL et le site étant démarrés, les commandes exactes sont :
@@ -206,6 +251,35 @@ Le test appelle les véritables routes HTTP, conserve des sessions par cookies s
 
 La recette couvre : persistance formulaire/chatbot après reconnexion, extraction partielle et ambiguë, correction et remplacement explicite, reprise après FAQ, confirmation répétée, dépôt incomplet ou non confirmé, dépôt répété, fichiers faux ou trop grands, lecture privée des pièces, accès à un autre dossier/session, questions hors formulaire, périmètre de coordination, compte désactivé, protection intersite, écritures concurrentes et conflits de révision, période fermée, complément, recevabilité et immutabilité des versions/dépôts. IA-05 est vérifié directement sur les services serveur avec l’assistant désactivé ; le reste du scénario passe par HTTP.
 
+## Fenêtre de discussion
+
+L’assistant de candidature, la page d’aide et l’assistant de sélection partagent la même fenêtre de discussion (`src/components/chat/`) : fil complet qui défile, bulles du candidat à droite, réponses à gauche avec leurs sources, indicateur « en train d’écrire », suggestions de départ, zone de saisie qui s’agrandit (Entrée pour envoyer, Maj+Entrée pour aller à la ligne) et bouton pour revenir au dernier message. Le fil n’existe que dans la page : rien n’est conservé côté serveur.
+
+### Conversation guidée du dossier
+
+En haut du dossier, un bandeau **« 2 façons de remplir »** présente le formulaire et la conversation avec l’assistant côte à côte : la façon en cours est entourée, l’autre est proposée d’un clic. Les deux écrivent dans le même dossier.
+
+En mode conversation, l’assistant pose les questions du formulaire une par une, en langage courant et dans l’ordre du formulaire (`src/lib/conversation.ts`) : « C’est parti : quel est votre nom de famille ? », « Impeccable ! Et votre prénom ? », « Enchanté, Younes ! À quel numéro de téléphone peut-on vous joindre ? », « Passons à vos études »… Une barre indique l’avancement du dossier.
+
+- **Réponses courtes lues sans modèle** : « oui » ou « non » à une déclaration, un nombre (« 8 ans »), une date (« 14/03/1988 »), une option ou un texte court (« Alaoui ») sont compris immédiatement. La page envoie le code de la question affichée ; le serveur vérifie qu’il appartient à la version du formulaire du dossier.
+- **Phrases complètes** (« J’ai un master en finance de l’université Hassan II, obtenu en 2018 ») : analysées par le modèle local, qui peut remplir plusieurs rubriques d’un coup.
+- **Toujours une confirmation** : chaque valeur apparaît dans la carte « À vérifier avant d’enregistrer » ; le candidat corrige, clique sur « Enregistrer » ou répond simplement « oui ». Un reçu vert montre ce qui vient d’être enregistré, puis la question suivante arrive.
+- **Réponses rapides** : boutons « Oui, je certifie », « Oui / Non », options d’une liste, « Passer cette question » (facultative) ou « Passer pour l’instant » (obligatoire, reposée à la fin). Le candidat peut aussi poser une question sur la candidature à tout moment ; l’assistant répond avec ses sources puis revient au dossier.
+- Les rubriques répétables (autres formations, autres expériences) et les pièces restent dans le formulaire ; l’assistant le rappelle à la fin.
+
+### Pièces du dossier
+
+Chaque pièce affiche le fichier joint (nom, format, poids, date d’ajout, aperçu pour les images, état de vérification) et une zone d’envoi par clic ou glisser-déposer. Le format et le poids sont contrôlés avant l’envoi, avec un message clair (« scan.pdf pèse 6 Mo : la limite est de 5 Mo ») ; le serveur refait les mêmes contrôles.
+
+## Assistant de sélection (coordination)
+
+Une bulle « Assistant de sélection » en bas à droite, visible des comptes coordination, permet de demander en langage courant, même avec des fautes : « les ingés avec plus de 5 ans d’xp », « formation en finance ou en gestion », « parmi eux ceux chez OCP », « les 5 plus expérimentés parmi les recevables », « CV qui mentionne la gestion de projet ».
+
+- **L’IA ne lit que la demande.** Avec Ollama, le modèle traduit la phrase en filtres (champ, opérateur, valeurs) ; il ne reçoit aucun dossier. Sans modèle (démonstration ou IA indisponible), une lecture par règles prend le relais.
+- **Le serveur trie** les dossiers déposés du périmètre de la coordination : formulaire (diplômes, établissements, postes, employeurs, rubriques « + », motivation) et texte des **CV et lettres de motivation en PDF** (extraction locale avec `unpdf` ; un scan sans texte n’est pas lu). La recherche tolère fautes, pluriels et abréviations (RH, compta, info, ingé…).
+- **Chaque résultat est expliqué** (extrait du CV ou du champ trouvé) ; les critères compris s’affichent en étiquettes que l’on peut retirer ; la liste se télécharge en CSV. Les questions qui affinent (« parmi eux… ») gardent les critères précédents.
+- **Aucune décision** : l’assistant ne change aucun statut. L’âge, le sexe, la nationalité ou la situation familiale ne sont jamais des critères. Chaque recherche est journalisée sans le texte de la demande.
+
 ## Assistant : modèle d’IA local (Ollama)
 
 L’assistant peut s’appuyer sur un modèle d’IA qui tourne sur la machine, via [Ollama](https://ollama.com). Rien n’est envoyé à un service externe. Modèle conseillé et réglé par défaut : **Ministral 3 8B** (`ministral-3:8b`, Mistral AI, licence Apache 2.0). Sur le banc d’essai fictif (40 extractions, 14 questions), il obtient 40/40 et 14/14 contre 38/40 et 14/14 pour Qwen3.5 9B. Sur le test bilingue (120 cas avec fautes, style SMS, abréviations et diminutifs), il obtient 39/40 et 40/40 extractions justes, 20/20 et 20/20 questions, en français et en anglais, sans information inventée, en 0,6 s environ par réponse. Il répond dans la langue de la question. Aucun entraînement n’est nécessaire : voir [COMPARAISON_MODELES.md](docs/COMPARAISON_MODELES.md).
@@ -221,7 +295,7 @@ L’assistant peut s’appuyer sur un modèle d’IA qui tourne sur la machine, 
 Fonctionnement, conforme au L2 §14 et à AGENTS.md :
 
 - **Questions** (page d’aide et chat) : le serveur choisit les extraits utiles parmi les sources **approuvées et publiées** de la campagne et ne transmet qu’eux. La réponse n’est affichée que si le modèle cite au moins un de ces extraits ; sinon le message oriente vers la coordination.
-- **Remplissage du dossier** : le modèle reçoit seulement le message du candidat, la question en attente et les libellés et types des champs. Il ne reçoit ni les réponses déjà enregistrées, ni les pièces, ni d’identifiant. Sa sortie est contrainte par un schéma JSON, puis le serveur écarte tout champ hors formulaire, toute valeur absente du message, les nombres hors bornes, les dates dont le jour ou le mois n’est pas écrit, les années ambiguës, et les rubriques de texte long (motivation) ou un long message recopié hors de la question posée. Les cases de déclaration ne sont jamais proposées. Il reste ensuite les validations M1 habituelles.
+- **Remplissage du dossier** : le modèle reçoit seulement le message du candidat, la question en attente et les libellés et types des champs. Il ne reçoit ni les réponses déjà enregistrées, ni les pièces, ni d’identifiant. Sa sortie est contrainte par un schéma JSON, puis le serveur écarte tout champ hors formulaire, toute valeur absente du message, les nombres hors bornes, les dates dont le jour ou le mois n’est pas écrit, les années ambiguës, et les rubriques de texte long (motivation) ou un long message recopié hors de la question posée. Les cases de déclaration ne sont jamais proposées par le modèle : seule une réponse explicite du candidat (« oui », « Oui, je certifie ») à la déclaration affichée crée une proposition, qu’il confirme ensuite. Il reste ensuite les validations M1 habituelles.
 - **Écriture** : rien n’est enregistré sans confirmation du candidat ; le remplacement d’une valeur existante demande une confirmation explicite. Le modèle est appelé sans verrou sur le dossier ; la révision est revérifiée avant d’enregistrer les propositions (conflit 409 si le formulaire a changé entre-temps).
 - **Indisponibilité** : si Ollama est arrêté ou trop lent (`OLLAMA_TIMEOUT_MS`, 120 s par défaut), le chat l’indique et renvoie au formulaire ; la page d’aide revient aux réponses du référentiel sans modèle. Le modèle est préchargé à l’ouverture de l’assistant (premier chargement : 10 à 60 s).
 - **Confidentialité** : aucune conversation n’est stockée ni journalisée ; seules les propositions temporaires (24 h) le sont, comme avant.
@@ -230,6 +304,10 @@ Fonctionnement, conforme au L2 §14 et à AGENTS.md :
 - **Langue** : la langue de la question (français ou anglais) est détectée par le serveur et imposée au modèle ; le message d’orientation vers la coordination existe dans les deux langues. Les textes de l’interface restent en français. Répondre en anglais est un choix à valider par l’ISCAE (L1 §12, langues de l’interface).
 
 La recette automatique `test:m1` travaille en mode démonstration (cookie `iscae_demo`) : elle vérifie donc l’assistant simulé, aux réponses reproductibles, même quand Ollama est configuré. `test:ollama` vérifie les garde-fous du modèle local (IA-01, IA-02, message piégé, valeur inventée, repli si Ollama est arrêté).
+
+## Recette sur une base séparée
+
+Les scripts `test:m1`, `test:m2` et `test:accounts` créent des comptes, sessions et grilles de recette. Pour ne pas encombrer la base de travail, les lancer sur une base séparée (`emba_qa`) et un serveur de recette sur le port 3100 : créer la base `emba_qa` sur le PostgreSQL local, puis lancer `scripts/migrate.mjs`, `scripts/seed.mjs`, `next build`, `next start --port 3100` et les recettes avec `DATABASE_URL`, `DATABASE_ADMIN_URL` (base `emba_qa`), `BETTER_AUTH_URL=http://localhost:3100` et `NEXT_DIST_DIR=.next-qa` définis dans le terminal.
 
 ## Vérifier et compiler
 
@@ -316,13 +394,15 @@ Les sections 12 du L1 et 15 du L2 restent applicables. Les règles suivantes son
 - Choix d’identité locale pour les essais. Vérification d’e-mail, récupération de compte, SSO éventuel, fournisseur d’envoi, HTTPS, sauvegardes/restauration, hébergement, analyse des pièces et formalités de protection des données à définir avant des comptes réels.
 - Assistant simulé ou modèle local Ollama, référentiel fictif, propositions conservées 24 h et audit minimal : durée, sources officielles, message d’information, choix du modèle, hébergement (une carte graphique est nécessaire sur le serveur), approbation du périmètre et activation pour des candidats réels à valider. Aucun service d’IA externe n’est appelé.
 - Convocation : texte du modèle v2, accueil 30 minutes avant l’épreuve, pièces à présenter (convocation, CIN ou passeport) et consignes écrit/oral sont des propositions à faire approuver, comme l’adresse et le contact affichés.
+- Assistant de sélection : usage de l’IA pour trier les candidatures, lecture du texte des CV, critères autorisés, information des candidats et formalités de protection des données (loi 09-08, CNDP) à valider. L’outil ne décide jamais.
+- Admissions et réponses négatives : le texte des courriers et des e-mails, le signataire, les prochaines étapes, l’adresse d’expédition (un compte Gmail sert pour la démonstration ; une adresse institutionnelle est préférable), le fait d’annoncer la décision par e-mail et la possibilité de candidater à nouveau sont des propositions. Les heures sont affichées avec le fuseau `Africa/Casablanca` de la base horaire de Node (tzdata 2026e : UTC+0 à partir de fin 2026) : à vérifier sur une convocation réelle. Une admission enregistrée ne s’annule pas dans l’application ; la procédure de correction reste à définir.
 - Les exports M2 PDF/CSV/Excel sont opérationnels et réservés à la coordination habilitée. Les exports individuels du dossier M1, imports et vues sauvegardées restent à développer ; les formats officiels et droits fins restent à valider.
 
 ## Limites restantes M2 et reprises M1
 
 - **M2 métier** : validation par ISCAE des grilles et barèmes, poids écrit/oral et entre évaluateurs, normalisation des critères, arrondis, notes attendues, absences/incidents, seuils, départage, diffusion des résultats et décisions. L’algorithme proposé couvre seulement la formule explicitement décrite ci-dessus ; toute autre règle officielle nécessite une implémentation et des tests adaptés.
 - **M2 procédures** : correction après validation, réaffectation après convocation/notation, annulation et remplacement d’une convocation, réouverture d’une session clôturée. Cette version refuse ces opérations au lieu de modifier l’historique. La clôture est refusée tant qu’une évaluation active reste en brouillon. Capacité des salles/créneaux, quorum et séparation des fonctions sont à définir.
-- **Notifications M1/M2** : accusés de dépôt et convocations sont en `message_sortant` avec déduplication ; les convocations sont disponibles dans l’espace candidat. Le travailleur d’envoi, le fournisseur SMTP/API, les reprises/échecs et preuves de remise restent à brancher. L’interface ne prétend jamais qu’un message en attente a été envoyé. Le modèle fictif est versionné en base ; son éditeur fonctionnel reste à ajouter.
+- **Notifications M1/M2** : accusés de dépôt et convocations sont en `message_sortant` avec déduplication ; les convocations sont disponibles dans l’espace candidat. Convocations, admissions et réponses négatives partent réellement par SMTP (voir « E-mails aux candidats ») ; l’accusé de dépôt M1, les reprises automatiques et les preuves de remise restent à brancher. L’interface ne prétend jamais qu’un message en attente a été envoyé. Le modèle fictif est versionné en base ; son éditeur fonctionnel reste à ajouter.
 - **M1 identité** : récupération de mot de passe et vérification d’e-mail non branchées. L’inscription, la connexion, la désactivation et la gestion des rôles fonctionnent déjà ; ne pas présenter une réinitialisation manuelle du hash comme une récupération utilisateur.
 - **M1 exports** : export individuel du dossier et de ses instantanés de dépôt à réaliser ; les exports M2 sont déjà branchés. Formats institutionnels, sauvegardes, rétention, pagination complète et charges importantes restent à valider.
 - **Recette navigateur** : parcours M1/M2 joués dans Edge sans fenêtre (voir « Vérifier et compiler ») ; contrôle avec lecteur d’écran et sur téléphone réel restant à faire.

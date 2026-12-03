@@ -1,11 +1,17 @@
 import PDFDocument from "pdfkit";
-import ExcelJS from "exceljs";
 import { join } from "node:path";
 import type { Actor } from "./auth.ts";
 import { transaction } from "./db.ts";
 import { traceM2 } from "./m2-access.ts";
 import { results, type ResultFilters } from "./m2-results.ts";
 import { readConvocation } from "./m2-operations.ts";
+import {
+  prepareResults,
+  resultsCsv,
+  resultsPdf,
+  resultsXlsx,
+} from "./results-export.ts";
+export { csvCell } from "./results-export.ts";
 import QRCode from "qrcode";
 import {
   ACCUEIL_MINUTES,
@@ -14,45 +20,6 @@ import {
   documentsAPresenter,
 } from "./convocation-content.ts";
 
-function document(title: string, lines: string[]) {
-  return new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({
-      size: "A4",
-      margin: 48,
-      info: { Title: title, Author: "ISCAE EMBA Companion" },
-    });
-    const chunks: Buffer[] = [];
-    doc.on("data", (c) => chunks.push(c));
-    doc.on("error", reject);
-    doc.on("end", () => resolve(Buffer.concat(chunks)));
-    doc.font(
-      join(
-        process.cwd(),
-        "node_modules/@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff",
-      ),
-    );
-    const heading = () => {
-      doc.fillColor("#102044").fontSize(19).text("ISCAE · EMBA Companion");
-      doc.moveDown().fontSize(15).text(title);
-      doc.moveDown();
-    };
-    heading();
-    for (const line of lines) {
-      doc.fontSize(10);
-      const height = doc.heightOfString(line, { paragraphGap: 8 });
-      // Keep a result record together when it fits on a fresh page.
-      if (
-        doc.y + height > doc.page.height - 64 &&
-        height < doc.page.height - 230
-      ) {
-        doc.addPage();
-        heading();
-      }
-      doc.fontSize(10).fillColor("#17233d").text(line, { paragraphGap: 8 });
-    }
-    doc.end();
-  });
-}
 export function attachment(bytes: Buffer, type: string, name: string) {
   return new Response(new Uint8Array(bytes), {
     headers: {
@@ -63,8 +30,6 @@ export function attachment(bytes: Buffer, type: string, name: string) {
     },
   });
 }
-const date = (v: string) =>
-  new Date(v).toLocaleString("fr-MA", { timeZone: "Africa/Casablanca" });
 const FONTS = join(process.cwd(), "node_modules/@fontsource/noto-sans/files");
 const fontFile = (weight: number) =>
   join(FONTS, "noto-sans-latin-" + weight + "-normal.woff");
@@ -432,6 +397,26 @@ function renderConvocation(
     doc.end();
   });
 }
+/** PDF d’une convocation enregistrée (téléchargement ou pièce jointe de l’e-mail). */
+export function convocationBuffer(
+  cv: { numero: number; generee_le: string | Date; contenu_fige: unknown },
+  demo = false,
+) {
+  return renderConvocation(
+    cv.contenu_fige as ConvocationSnapshot,
+    cv.numero,
+    cv.generee_le instanceof Date ? cv.generee_le.toISOString() : String(cv.generee_le),
+    demo,
+  );
+}
+export const convocationFileName = (cv: { numero: number; contenu_fige: unknown }) => {
+  const s = cv.contenu_fige as ConvocationSnapshot;
+  return (
+    "convocation-executive-mba-" +
+    (s.reference || convocationReference(s.candidat_code, s.debut, cv.numero)) +
+    ".pdf"
+  );
+};
 export async function convocationPDF(actor: Actor, id: string, demo = false) {
   const cv = await readConvocation(actor, id);
   const snapshot = cv.contenu_fige as ConvocationSnapshot;
@@ -455,11 +440,6 @@ export async function convocationPDF(actor: Actor, id: string, demo = false) {
       ".pdf",
   );
 }
-export function csvCell(value: unknown) {
-  let text = String(value ?? "");
-  if (/^[\s]*[=+\-@]/.test(text) || /^[\t\r\n]/.test(text)) text = "'" + text;
-  return '"' + text.replaceAll('"', '""') + '"';
-}
 export async function exportResults(
   actor: Actor,
   id: string,
@@ -467,110 +447,17 @@ export async function exportResults(
   filters: ResultFilters,
 ) {
   const data = await results(actor, id, filters);
-  const headers = [
-    "Session",
-    "Dossier M1",
-    "Code candidat",
-    "Candidat",
-    "Épreuve",
-    "Jury",
-    "Présence",
-    "État du calcul",
-    "Note épreuve /20",
-    "Résultat global /20",
-    "Motifs d’attente",
-    "Règle",
-    "Référence",
-    "Archive des résultats",
-  ];
-  const rows = data.items.flatMap((r) =>
-    r.epreuves
-      .filter(
-        (e) =>
-          (!filters.epreuveId || e.id === filters.epreuveId) &&
-          (!filters.commissionId || e.commission_id === filters.commissionId),
-      )
-      .map((e) => [
-        data.session.libelle,
-        r.candidature_id,
-        r.candidat_code,
-        r.candidat,
-        e.libelle,
-        e.commission || "",
-        e.presence === "present"
-          ? "présent"
-          : e.presence === "absent"
-            ? "absent"
-            : "non relevée",
-        r.etat === "calcule" ? "calculé" : "en attente",
-        e.note,
-        r.note,
-        r.motifs.join(" | "),
-        data.regle
-          ? (data.regle.nature === "fictive" ? "provisoire" : "officielle") +
-            " v" +
-            data.regle.numero
-          : "non configurée",
-        data.regle?.reference || "",
-        r.instantane_id ? "Archivé" : "Non archivé",
-      ]),
-  );
-  const label =
-    data.regle?.nature === "fictive"
-      ? "RÈGLE PROVISOIRE · NON VALIDÉE PAR L’ISCAE"
-      : "Aucune décision d’admission automatique";
+  const prepared = prepareResults(data, filters);
+  const rows = prepared.rows;
   let bytes: Buffer, type: string;
   if (format === "csv") {
-    bytes = Buffer.from(
-      "\uFEFF" +
-        [headers, ...rows]
-          .map((row) => row.map(csvCell).join(";"))
-          .join("\r\n"),
-      "utf8",
-    );
+    bytes = resultsCsv(prepared);
     type = "text/csv; charset=utf-8";
   } else if (format === "xlsx") {
-    const book = new ExcelJS.Workbook();
-    book.creator = "ISCAE EMBA Companion";
-    const sheet = book.addWorksheet("Résultats");
-    sheet.addRow(headers);
-    for (const row of rows) sheet.addRow(row);
-    sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
-    sheet.getRow(1).fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: "FF102044" },
-    };
-    sheet.views = [{ state: "frozen", ySplit: 1 }];
-    sheet.autoFilter = {
-      from: { row: 1, column: 1 },
-      to: { row: Math.max(1, rows.length + 1), column: headers.length },
-    };
-    sheet.columns.forEach((col, index) => {
-      col.width = index === 10 ? 65 : 24;
-    });
-    const info = book.addWorksheet("Règles");
-    info.addRow([label]);
-    info.addRow([
-      "Formule configurée",
-      data.regle?.algorithme_code || "En attente",
-    ]);
-    info.addRow(["Référence", data.regle?.reference || ""]);
-    info.addRow([
-      "Calcul",
-      "Normalisation de chaque critère sur 20, moyenne pondérée des critères, moyenne simple des évaluateurs, moyenne pondérée des épreuves et arrondi final. Aucune note implicite pour absence.",
-    ]);
-    bytes = Buffer.from(await book.xlsx.writeBuffer());
+    bytes = await resultsXlsx(prepared);
     type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
   } else {
-    bytes = await document("Résultats · " + data.session.libelle, [
-      label,
-      "Référence : " + (data.regle?.reference || "Règle non publiée"),
-      "Export du " + date(new Date().toISOString()),
-      ...rows.map((row) =>
-        headers.map((h, i) => h + " : " + (row[i] ?? "en attente")).join("\n"),
-      ),
-    ]);
+    bytes = await resultsPdf(prepared);
     type = "application/pdf";
   }
   await transaction((c) =>
@@ -580,5 +467,11 @@ export async function exportResults(
       lignes: rows.length,
     }),
   );
-  return attachment(bytes, type, "resultats." + format);
+  const slug = String(data.session.libelle)
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .replace(/[^A-Za-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .toLowerCase();
+  return attachment(bytes, type, `resultats-${slug || "session"}.${format}`);
 }

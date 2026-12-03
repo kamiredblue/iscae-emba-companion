@@ -194,7 +194,7 @@ try {
     ["concours@example.test", "Amal Fictive · Recette concours", "candidat"],
   ];
   const ids = {};
-  const passwordHash = await hashPassword("Emba-Essai-2026!");
+  const passwordHash = await hashPassword("00000000");
   for (const [email, name, role] of accounts) {
     let user = (await c.query('SELECT id FROM "user" WHERE email=$1', [email]))
       .rows[0];
@@ -354,7 +354,7 @@ try {
   console.log(
     "Administration : admin@example.test (gestion des comptes et habilitations)",
   );
-  console.log("Mot de passe fictif commun : Emba-Essai-2026!");
+  console.log("Mot de passe fictif commun : 00000000");
   console.log(
     "M2 : fonctionnel@example.test, evaluateur@example.test, evaluateur2@example.test, concours@example.test (dossier recevable fictif)",
   );

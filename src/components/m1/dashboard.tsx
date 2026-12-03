@@ -6,6 +6,7 @@ import { api } from "./api";
 import { useActor } from "./shell";
 import { statusLabels } from "@/lib/m1-types";
 import { MyConvocations } from "../m2/convocations";
+import { AdmissionBanner } from "./admission-banner";
 type Campaign = {
   id: string;
   libelle: string;
@@ -108,6 +109,7 @@ export function Dashboard() {
           {error}
         </p>
       )}
+      {candidate && <AdmissionBanner />}
       {loading ? (
         <p role="status" className="muted">
           Chargement…

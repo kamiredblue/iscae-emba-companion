@@ -11,7 +11,7 @@ if (
 )
   throw new Error("Recette réservée aux comptes fictifs.");
 const run = randomUUID().slice(0, 8),
-  password = "Emba-Essai-2026!";
+  password = "00000000";
 function browser() {
   const cookies = new Map();
   return {

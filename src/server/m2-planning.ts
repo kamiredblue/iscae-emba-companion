@@ -142,7 +142,7 @@ export async function readSession(actor: Actor, id: string) {
       await c.query(
         `SELECT a.*,ca.code_candidat AS candidat_code,u.name AS candidat,e.libelle AS epreuve,cr.debut,cr.fin,cr.lieu,cr.commission_id,co.libelle AS commission,p.statut AS presence,
    COALESCE((SELECT jsonb_agg(jsonb_build_object('id',ev.id,'evaluateur_id',ev.evaluateur_id,'name',eu.name,'etat',ev.etat) ORDER BY eu.name) FROM evaluation ev JOIN "user" eu ON eu.id=ev.evaluateur_id WHERE ev.affectation_id=a.id AND ev.actif),'[]') AS evaluations,
-   COALESCE((SELECT jsonb_agg(jsonb_build_object('id',cv.id,'numero',cv.numero,'generee_le',cv.generee_le,'envoi',ms.etat) ORDER BY cv.numero DESC) FROM convocation cv LEFT JOIN message_sortant ms ON ms.convocation_id=cv.id WHERE cv.affectation_id=a.id),'[]') AS convocations,
+   COALESCE((SELECT jsonb_agg(jsonb_build_object('id',cv.id,'numero',cv.numero,'generee_le',cv.generee_le,'envoi',ms.etat,'erreur',ms.erreur) ORDER BY cv.numero DESC) FROM convocation cv LEFT JOIN message_sortant ms ON ms.convocation_id=cv.id WHERE cv.affectation_id=a.id),'[]') AS convocations,
    COALESCE((SELECT jsonb_agg(jsonb_build_object('id',i.id,'description',i.description,'date_action',i.date_action,'auteur',iu.name) ORDER BY i.date_action DESC) FROM incident i JOIN "user" iu ON iu.id=i.auteur_id WHERE i.affectation_id=a.id),'[]') AS incidents
    FROM affectation a JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id JOIN epreuve e ON e.id=a.epreuve_id JOIN creneau cr ON cr.id=a.creneau_id JOIN commission co ON co.id=cr.commission_id LEFT JOIN presence p ON p.affectation_id=a.id WHERE a.session_id=$1 ORDER BY u.name,e.libelle LIMIT 2000`,
         [id],

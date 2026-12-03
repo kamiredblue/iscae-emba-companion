@@ -2,7 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  serverExternalPackages: ["pdfkit", "exceljs"],
+  serverExternalPackages: ["pdfkit", "exceljs", "unpdf", "nodemailer"],
   outputFileTracingIncludes: {
     "/api/v1/*": [
       "./node_modules/@fontsource/noto-sans/files/noto-sans-latin-400-normal.woff",
