@@ -38,6 +38,7 @@ import {
   rateLimit,
   resumeAssistant,
 } from "@/server/assistant";
+import { selectionRequest, selectionSearch } from "@/server/selection";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ path: string[] }> };
@@ -145,6 +146,17 @@ async function handle(request: Request, context: Context) {
     const m2Response = await handleM2(request, path, actor, json, ok);
     if (m2Response) return m2Response;
     if (route === "me" && method === "GET") return ok(actor);
+    // Assistant de sélection de la coordination (filtres expliqués, aucune décision).
+    if (route === "selection/assistant" && method === "POST") {
+      await rateLimit("selection:" + actor.id, 40);
+      return ok(
+        await selectionSearch(
+          actor,
+          selectionRequest.parse(await json()),
+          await demoRequested(request),
+        ),
+      );
+    }
     // Paramètre de l’administrateur : affichage du mode démonstration.
     if (route === "admin/parametres" && method === "GET")
       return ok(await readDemoSetting(actor));
@@ -365,7 +377,15 @@ async function handle(request: Request, context: Context) {
       const id = uuid.parse(path[1]);
       if (path[2] === "messages" && method === "POST") {
         const b = z
-          .object({ revision, message: z.string().trim().min(1).max(4000) })
+          .object({
+            revision,
+            message: z.string().trim().min(1).max(4000),
+            // Code de la question affichée par la page (contrôlé côté serveur).
+            question: z
+              .string()
+              .regex(/^[a-z][a-z0-9_]{0,79}$/i)
+              .optional(),
+          })
           .strict()
           .parse(await json());
         return ok(
@@ -375,6 +395,7 @@ async function handle(request: Request, context: Context) {
             b.revision,
             b.message,
             await demoRequested(request),
+            b.question,
           ),
         );
       }

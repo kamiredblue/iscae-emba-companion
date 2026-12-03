@@ -10,7 +10,7 @@ import { AppError, ensure } from "./errors.ts";
 import { demoAllowedByAdmin } from "./parametres.ts";
 
 /** Mot de passe commun des comptes fictifs créés par scripts/seed.mjs. */
-const DEMO_PASSWORD = "Emba-Essai-2026!";
+const DEMO_PASSWORD = "00000000";
 
 /**
  * Le mode démonstration n’est proposé que si les données fictives sont autorisées

@@ -17,7 +17,7 @@ const pool = new Pool({
   connectionString: process.env.DATABASE_ADMIN_URL || process.env.DATABASE_URL,
 });
 const run = randomUUID().slice(0, 8),
-  password = "Emba-Essai-2026!";
+  password = "00000000";
 function client() {
   const cookies = new Map();
   return {
@@ -452,7 +452,8 @@ try {
     (await post(co, `convocations/${conv.id}/envoi`, {})).id,
     queued.id,
   );
-  assert.equal(queued.etat, "a_traiter");
+  // Adresse d’essai : l’e-mail n’est jamais envoyé, et un second clic ne renvoie rien.
+  assert.equal(queued.etat, "adresse_fictive");
   await api(co, `affectations/${assignment.id}/presence`, {
     method: "PUT",
     body: { statut: "present" },
@@ -596,7 +597,8 @@ try {
     `sessions-concours/${session.id}/export?format=csv`,
     { raw: true },
   );
-  assert.match(csv.toString("utf8"), /Résultat global/);
+  assert.match(csv.toString("utf8"), /Note finale \/20/);
+  assert.match(csv.toString("utf8"), /14,67/);
   assert.match(csv.toString("utf8"), /Amal/);
   const xlsx = await api(
     co,
@@ -605,10 +607,14 @@ try {
   );
   const book = new ExcelJS.Workbook();
   await book.xlsx.load(xlsx);
-  assert.equal(
-    book.getWorksheet("Résultats").getRow(2).getCell(10).value,
-    14.67,
-  );
+  const sheet = book.getWorksheet("Résultats");
+  const finalColumn = sheet
+    .getRow(5)
+    .values.findIndex((v) => String(v).startsWith("Note finale"));
+  assert.ok(finalColumn > 0);
+  assert.equal(sheet.getRow(6).getCell(finalColumn).value, 14.67);
+  assert.ok(book.getWorksheet("Détail par épreuve"));
+  assert.ok(book.getWorksheet("Synthèse"));
   const pdf = await api(
     co,
     `sessions-concours/${session.id}/export?format=pdf`,
@@ -621,7 +627,56 @@ try {
   await api(other, `sessions-concours/${session.id}/export?format=csv`, {
     expected: 403,
   });
+  // Admissions : décision cochée par la coordination, lettre figée, aucun e-mail
+  // vers une adresse d’essai, pas de doublon et lettre réservée au candidat.
+  const admitted = await post(co, `sessions-concours/${session.id}/admissions`, {
+    candidatureIds: [fixture.id],
+  });
+  const admission = admitted.items.find((x) => x.candidature_id === fixture.id);
+  assert.ok(admission?.reference.startsWith("EMBA-ADM-"));
+  assert.equal(admission.envoi, "adresse_fictive");
+  const again = await post(co, `sessions-concours/${session.id}/admissions`, {
+    candidatureIds: [fixture.id],
+  });
+  assert.equal(
+    again.items.filter((x) => x.candidature_id === fixture.id).length,
+    1,
+  );
+  // Une décision prise ne change pas : « non retenu » après l’admission est ignoré.
+  const changed = await post(co, `sessions-concours/${session.id}/admissions`, {
+    candidatureIds: [fixture.id],
+    decision: "non_admis",
+  });
+  assert.equal(
+    changed.items.find((x) => x.candidature_id === fixture.id).decision,
+    "admis",
+  );
+  await post(
+    co,
+    `sessions-concours/${session.id}/admissions`,
+    { candidatureIds: [draft.id] },
+    422,
+  );
+  await api(outside, `sessions-concours/${session.id}/admissions`, {
+    expected: 404,
+  });
+  assert.ok(
+    (await api(candidate, "me/admissions")).items.some(
+      (x) => x.id === admission.id,
+    ),
+  );
+  const letter = await api(candidate, `admissions/${admission.id}/lettre`, {
+    raw: true,
+  });
+  assert.equal(letter.subarray(0, 4).toString(), "%PDF");
+  await api(draftCandidate, `admissions/${admission.id}/lettre`, {
+    expected: 403,
+  });
+  log(
+    "Admission cochée par la coordination, lettre PDF du candidat, adresse d’essai jamais contactée, doublon et accès étranger refusés.",
+  );
   await mkdir(".local/qa-m2", { recursive: true });
+  await writeFile(".local/qa-m2/lettre-acceptation.pdf", letter);
   await writeFile(".local/qa-m2/convocation.pdf", cvpdf);
   await writeFile(".local/qa-m2/resultats.pdf", pdf);
   await writeFile(".local/qa-m2/resultats.xlsx", xlsx);

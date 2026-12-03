@@ -5,6 +5,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import type { Actor } from "@/server/auth";
 import { api } from "./api";
 import { Avatar } from "./avatar";
+import { SelectionAssistant } from "./selection-assistant";
 const ActorContext = createContext<Actor | null>(null);
 export function useActor() {
   const actor = useContext(ActorContext);
@@ -141,6 +142,7 @@ export function PortalShell({
           <main className="portal-main">{children}</main>
         </div>
       </div>
+      {coordination && <SelectionAssistant />}
     </ActorContext>
   );
 }

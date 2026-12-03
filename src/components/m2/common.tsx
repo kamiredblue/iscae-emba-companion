@@ -88,6 +88,7 @@ export type Assignment = {
     id: string;
     numero: number;
     envoi: string | null;
+    erreur?: string | null;
     generee_le: string;
   }[];
   incidents: {
@@ -127,6 +128,8 @@ export const labels = {
     a_traiter: "E-mail en attente d’envoi",
     envoye: "E-mail envoyé",
     echec: "Échec de l’envoi",
+    adresse_fictive: "Adresse d’essai : pas d’envoi",
+    simule: "E-mail simulé (démo)",
   } as Record<string, string>,
   regle: {
     fictive: "Provisoire (non validée par l’ISCAE)",

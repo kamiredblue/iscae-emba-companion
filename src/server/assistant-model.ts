@@ -42,7 +42,7 @@ const keepAlive = () => process.env.OLLAMA_KEEP_ALIVE || "1h";
 /** Température 0 et graine fixe : la même question donne toujours la même réponse. */
 const modelOptions = () => ({ temperature: 0, seed: 42, num_ctx: numCtx() });
 
-async function chat(system: string, user: string, format: object) {
+export async function modelChat(system: string, user: string, format: object) {
   let response: Response;
   try {
     response = await fetch(ollamaUrl() + "/api/chat", {
@@ -160,7 +160,7 @@ export async function modelAnswer(question: string, passages: Passage[]) {
       references: z.array(z.string()),
     })
     .safeParse(
-      await chat(
+      await modelChat(
         ANSWER_SYSTEM,
         "EXTRAITS :\n" +
           passages
@@ -262,7 +262,7 @@ export async function modelExtractRaw(
   pending: ModelField | null,
 ) {
   const usable = extractableFields(fields);
-  return chat(
+  return modelChat(
     EXTRACT_SYSTEM,
     "CHAMPS DU FORMULAIRE :\n" +
       usable.map(describe).join("\n") +

@@ -7,7 +7,7 @@ import { useEffect } from "react";
  */
 export function LandingEffects() {
   useEffect(() => {
-    const root = document.querySelector<HTMLElement>(".landing2");
+    const root = document.querySelector<HTMLElement>(".accueil");
     if (!root) return;
     const reduced = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
@@ -43,7 +43,7 @@ export function LandingEffects() {
     root
       .querySelectorAll("[data-reveal]")
       .forEach((el) => observer.observe(el));
-    const hero = root.querySelector(".l2-hero");
+    const hero = root.querySelector(".ac-hero");
     const onScroll = () => {
       const max = document.documentElement.scrollHeight - window.innerHeight;
       root.style.setProperty(

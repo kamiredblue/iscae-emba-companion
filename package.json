@@ -18,6 +18,7 @@
     "test:accounts": "node --import ./scripts/env.mjs scripts/test-accounts.mjs",
     "test:m2": "node --import ./scripts/env.mjs scripts/test-m2.mjs",
     "test:ollama": "node --import ./scripts/env.mjs scripts/test-ollama.mjs",
+    "mail:apercu": "node --import ./scripts/env.mjs scripts/apercu-emails.mjs",
     "bench:assistant": "node --import ./scripts/env.mjs scripts/bench-assistant.mjs",
     "bench:langues": "node --import ./scripts/env.mjs scripts/bench-langues.mjs"
   },
@@ -32,15 +33,18 @@
     "better-auth": "1.7.25",
     "exceljs": "4.4.0",
     "next": "16.4.6",
+    "nodemailer": "10.6.3",
     "pdfkit": "0.20.2",
     "pg": "8.23.1",
     "qrcode": "1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "unpdf": "2.2.3",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/nodemailer": "8.0.2",
     "@types/pdfkit": "0.17.7",
     "@types/pg": "8.23.1",
     "@types/qrcode": "1.5.6",

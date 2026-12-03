@@ -1602,7 +1602,7 @@ function ConvocationsStep({ plan, refresh, closed, go }: Ctx) {
   const missing = plan.affectations.filter((x) => !x.convocations.length);
   const toQueue = plan.affectations
     .map((x) => x.convocations[0])
-    .filter((cv) => cv && !cv.envoi);
+    .filter((cv) => cv && (!cv.envoi || cv.envoi === "a_traiter"));
   const createAll = (list: Assignment[]) =>
     void (async () => {
       a.setError("");
@@ -1620,20 +1620,48 @@ function ConvocationsStep({ plan, refresh, closed, go }: Ctx) {
         );
       if (r.failures.length) a.setError(r.failures.join(" · "));
     })();
-  const queueAll = (ids: string[]) =>
+  const queueAll = (ids: string[], renvoyer = false) =>
     void (async () => {
+      if (
+        !renvoyer &&
+        !window.confirm(
+          `Envoyer ${ids.length} convocation${ids.length > 1 ? "s" : ""} par e-mail ?
+
+Chaque candidat reçoit un message personnalisé avec sa convocation en pièce jointe (PDF).`,
+        )
+      )
+        return;
       a.setError("");
       a.setMessage("");
+      const states: string[] = [];
       const r = await runEach(
         ids,
-        (id) => send("convocations/" + id + "/envoi", "POST", {}),
+        async (id) => {
+          const m = await send<{ etat: string }>(
+            "convocations/" + id + "/envoi",
+            "POST",
+            { renvoyer },
+          );
+          states.push(m.etat);
+        },
         () => "E-mail",
       );
       await refresh();
+      const sent = states.filter((s) => s === "envoye").length;
+      const failed = states.filter((s) => s === "echec").length;
+      const other = states.length - sent - failed;
       if (r.done)
         a.setMessage(
-          r.done +
-            " e-mail(s) préparé(s). Ils partiront quand l’envoi automatique sera activé.",
+          [
+            sent ? `${sent} e-mail(s) envoyé(s)` : "",
+            other ? `${other} non envoyé(s) (adresse d’essai ou démonstration)` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ") + ".",
+        );
+      if (failed)
+        a.setError(
+          `${failed} envoi(s) en échec : voir la colonne « E-mail », puis « Renvoyer ».`,
         );
       if (r.failures.length) a.setError(r.failures.join(" · "));
     })();
@@ -1658,9 +1686,9 @@ function ConvocationsStep({ plan, refresh, closed, go }: Ctx) {
             disabled={!toQueue.length}
             onClick={() => queueAll(toQueue.map((cv) => cv.id))}
           >
-            Préparer les e-mails ({toQueue.length})
+            Envoyer par e-mail ({toQueue.length})
           </button>
-          <Help text="Le message est mis en attente d’envoi. L’envoi automatique des e-mails n’est pas encore branché : en attendant, chaque candidat voit sa convocation dans son espace personnel." />
+          <Help text="Chaque candidat reçoit un e-mail personnalisé (épreuve, date, heure, lieu, pièces à apporter) avec sa convocation officielle en pièce jointe. Il la retrouve aussi dans son espace. Un candidat ne reçoit jamais deux fois la même convocation." />
         </div>
       )}
       <div className="table-scroll">
@@ -1713,16 +1741,41 @@ function ConvocationsStep({ plan, refresh, closed, go }: Ctx) {
                   <td>
                     {!cv ? (
                       <span className="muted">—</span>
-                    ) : cv.envoi ? (
-                      <Badge tone="wait">{label(labels.envoi, cv.envoi)}</Badge>
+                    ) : cv.envoi && cv.envoi !== "a_traiter" ? (
+                      <>
+                        <Badge
+                          tone={
+                            cv.envoi === "envoye"
+                              ? "ok"
+                              : cv.envoi === "echec"
+                                ? "warn"
+                                : "wait"
+                          }
+                        >
+                          {label(labels.envoi, cv.envoi)}
+                        </Badge>
+                        {cv.envoi === "echec" && (
+                          <>
+                            <small>{cv.erreur}</small>
+                            {!closed && (
+                              <button
+                                className="secondary small-button"
+                                onClick={() => queueAll([cv.id], true)}
+                              >
+                                Renvoyer
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </>
                     ) : closed ? (
-                      <span className="muted">Non préparé</span>
+                      <span className="muted">Non envoyé</span>
                     ) : (
                       <button
                         className="secondary small-button"
                         onClick={() => queueAll([cv.id])}
                       >
-                        Préparer l’e-mail
+                        Envoyer l’e-mail
                       </button>
                     )}
                   </td>

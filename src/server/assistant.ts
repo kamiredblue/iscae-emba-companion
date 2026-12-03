@@ -23,6 +23,19 @@ import {
   relevantPassages,
   type Passage,
 } from "./assistant-model.ts";
+import {
+  answerHint,
+  directAnswer,
+  naturalQuestion,
+} from "../lib/conversation.ts";
+import type { Question } from "../lib/m1-types.ts";
+
+/** Relance quand rien n’a été compris : la question reformulée et son aide. */
+function reask(q: Question | null | undefined, intro: string) {
+  if (!q) return intro;
+  const hint = answerHint(q);
+  return intro + " " + naturalQuestion(q) + (hint ? "\n\n" + hint : "");
+}
 
 export const assistantEnabled = () => process.env.ASSISTANT_ENABLED !== "false";
 export async function rateLimit(key: string, max = 30) {
@@ -166,6 +179,7 @@ export async function assistantMessage(
   revision: number,
   message: string,
   demo = false,
+  asked?: string,
 ) {
   ensure(
     assistantEnabled(),
@@ -174,11 +188,115 @@ export async function assistantMessage(
     "Assistant désactivé. Le formulaire reste disponible.",
   );
   await rateLimit("assistant:" + actor.id, 30);
-  return assistantProvider(demo) === "ollama"
-    ? modelMessage(actor, sessionId, revision, message)
-    : simulatedMessage(actor, sessionId, revision, message);
+  const simulation = assistantProvider(demo) !== "ollama";
+  if (asked) {
+    const direct = await directMessage(
+      actor,
+      sessionId,
+      revision,
+      message,
+      asked,
+      simulation,
+    );
+    if (direct) return direct;
+  }
+  return simulation
+    ? simulatedMessage(actor, sessionId, revision, message, asked)
+    : modelMessage(actor, sessionId, revision, message, asked);
 }
 type Questions = Awaited<ReturnType<typeof definitions>>;
+/** La question affichée par la page doit appartenir à la version du formulaire du dossier. */
+function askedQuestion(questions: Questions, code?: string) {
+  if (!code) return undefined;
+  const q = questions.find((q) => q.code === code);
+  ensure(
+    q,
+    422,
+    "QUESTION_INTERDITE",
+    "Ce champ n’appartient pas au formulaire.",
+  );
+  return q;
+}
+/**
+ * Réponse courte à la question posée (« oui », « 8 ans », « 14/03/1988 », « Alaoui ») :
+ * lue sans modèle, validée par les règles M1, puis proposée au candidat comme les
+ * autres valeurs. Renvoie null si le message doit être analysé autrement.
+ */
+async function directMessage(
+  actor: Actor,
+  sessionId: string,
+  revision: number,
+  message: string,
+  code: string,
+  simulation: boolean,
+) {
+  return transaction(async (client) => {
+    const session = (
+      await client.query(
+        "SELECT candidature_id FROM session_assistee WHERE id=$1",
+        [sessionId],
+      )
+    ).rows[0];
+    ensure(session, 404, "SESSION_INTROUVABLE", "Session introuvable.");
+    const row = await authorized(client, actor, session.candidature_id, true);
+    await writable(client, actor, row, revision);
+    const questions = await definitions(client, row.formulaire_version_id);
+    const q = askedQuestion(questions, code)!;
+    if (q.type === "groupe" || asksQuestion(message)) return null;
+    const direct = directAnswer(q, message);
+    if (!direct) return null;
+    if (q.type === "booleen" && direct.value === false && q.obligatoire)
+      return {
+        answer:
+          "Pas de problème. Sachez seulement que cette déclaration est obligatoire pour déposer votre dossier : vous pourrez la confirmer plus tard, ici ou dans la rubrique « " +
+          q.rubrique +
+          " » du formulaire.",
+        sources: [],
+        simulation,
+        declined: true,
+        question: q.libelle,
+      };
+    let values: Record<string, unknown>;
+    try {
+      values = validatedAnswers(questions, { [q.code]: direct.value });
+    } catch {
+      const bounds =
+        q.type === "nombre" &&
+        q.options.min !== undefined &&
+        q.options.max !== undefined
+          ? " (entre " + q.options.min + " et " + q.options.max + ")"
+          : "";
+      return {
+        answer: reask(
+          q,
+          "Cette valeur ne convient pas pour « " + q.libelle + " »" + bounds + ".",
+        ),
+        sources: [],
+        simulation,
+        question: q.libelle,
+      };
+    }
+    await storeProposals(
+      client,
+      sessionId,
+      row.formulaire_version_id,
+      questions,
+      revision,
+      values,
+    );
+    await client.query(
+      "UPDATE session_assistee SET question_courante=$1,modifie_le=now() WHERE id=$2",
+      [q.id, sessionId],
+    );
+    return {
+      answer:
+        "C’est bien ça ? Vérifiez ci-dessous, puis enregistrez — ou répondez simplement « oui ».",
+      sources: [],
+      simulation,
+      question: q.libelle,
+    };
+  });
+}
 /** Insère les propositions à confirmer, fusionnées avec celles de la même révision. */
 async function storeProposals(
   client: import("pg").PoolClient,
@@ -224,6 +342,7 @@ async function modelMessage(
   sessionId: string,
   revision: number,
   message: string,
+  asked?: string,
 ) {
   const ctx = await transaction(async (client) => {
     const session = (
@@ -236,11 +355,10 @@ async function modelMessage(
     const row = await authorized(client, actor, session.candidature_id);
     await writable(client, actor, row, revision);
     const questions = await definitions(client, row.formulaire_version_id);
-    const pending = await updatePending(
-      client,
-      row.id,
-      row.formulaire_version_id,
-    );
+    // La question affichée par la page, sinon la première rubrique obligatoire vide.
+    const pending =
+      askedQuestion(questions, asked) ??
+      (await updatePending(client, row.id, row.formulaire_version_id));
     return { row, questions, pending };
   });
   // La syntaxe exacte « code: valeur » reste traitée sans modèle.
@@ -248,7 +366,8 @@ async function modelMessage(
     const pair = part.match(/^\s*([a-z_]+)\s*:/i);
     return !!pair && ctx.questions.some((q) => q.code === pair[1]);
   });
-  if (explicit) return simulatedMessage(actor, sessionId, revision, message);
+  if (explicit)
+    return simulatedMessage(actor, sessionId, revision, message, asked);
   const pendingLabel = ctx.pending?.libelle || null;
   const asks = asksQuestion(message);
   let info: Awaited<ReturnType<typeof questionAnswer>> | null = null;
@@ -300,7 +419,7 @@ async function modelMessage(
   if (info) parts.push(info.answer);
   if (Object.keys(values).length)
     parts.push(
-      "Voici ce que j’ai compris de votre message. Vérifiez et corrigez si besoin, puis confirmez : rien n’est enregistré avant votre confirmation.",
+      "Voici ce que j’ai compris. C’est bien ça ? Corrigez si besoin, puis enregistrez — ou répondez simplement « oui ».",
     );
   if (extraction.ambiguous.length)
     parts.push(
@@ -310,10 +429,12 @@ async function modelMessage(
     );
   if (!parts.length)
     parts.push(
-      "Je n’ai trouvé aucune information à enregistrer dans votre message." +
-        (pendingLabel
-          ? " Pour avancer, répondez à : « " + pendingLabel + " »."
-          : ""),
+      asked
+        ? reask(ctx.pending, "Je n’ai pas bien saisi votre réponse.")
+        : "Je n’ai trouvé aucune information à enregistrer dans votre message." +
+            (pendingLabel
+              ? " Pour avancer, répondez à : « " + pendingLabel + " »."
+              : ""),
     );
   return {
     answer: parts.join("\n\n"),
@@ -328,6 +449,7 @@ async function simulatedMessage(
   sessionId: string,
   revision: number,
   message: string,
+  asked?: string,
 ) {
   return transaction(async (client) => {
     const session = (
@@ -351,7 +473,16 @@ async function simulatedMessage(
             ?.libelle || null,
       };
     const questions = await definitions(client, row.formulaire_version_id);
+    const askedQ = askedQuestion(questions, asked);
     const proposed: Record<string, unknown> = {};
+    // « Je m’appelle Salma Alaoui » : prénom puis nom.
+    const named = message.match(
+      /je m['’]appelle\s+([\p{L}'’-]+)\s+([\p{L}'’ -]+?)\s*(?:[.,!]|$)/iu,
+    );
+    if (named) {
+      if (questions.some((q) => q.code === "prenom")) proposed.prenom = named[1];
+      if (questions.some((q) => q.code === "nom")) proposed.nom = named[2].trim();
+    }
     const years = [...message.matchAll(/\b(?:19|20)\d{2}\b/g)].map(
       (match) => match[0],
     );
@@ -407,8 +538,9 @@ async function simulatedMessage(
     const values = validatedAnswers(questions, merged);
     if (!Object.keys(values).length)
       return {
-        answer:
-          "Je n’ai pas pu extraire de valeur. Exemple : « Un master en finance à l’Université Atlas en 2024. » Vous pouvez aussi écrire « degree: Master en finance ». Utilisez le formulaire pour les autres rubriques.",
+        answer: askedQ
+          ? reask(askedQ, "Je n’ai pas bien saisi votre réponse.")
+          : "Je n’ai pas pu extraire de valeur. Exemple : « Un master en finance à l’Université Atlas en 2024. » Vous pouvez aussi écrire « degree: Master en finance ». Utilisez le formulaire pour les autres rubriques.",
         sources: [],
         simulation: true,
       };
@@ -434,7 +566,7 @@ async function simulatedMessage(
         ? "Plusieurs années sont mentionnées. Quelle est l’année d’obtention ? Confirmez uniquement les valeurs certaines ci-dessous et précisez l’année avec « year: 2024 » ou dans le formulaire."
         : degree && missing.length
           ? "Proposition partielle : vous pouvez corriger les valeurs ci-dessous, puis compléter l’établissement et l’année dans le formulaire ou au prochain message. Rien n’est encore enregistré dans les réponses."
-          : "Voici les valeurs proposées. Corrigez-les si nécessaire, puis confirmez leur enregistrement. Rien n’est modifié avant confirmation.",
+          : "Voici ce que j’ai compris. C’est bien ça ? Corrigez si besoin, puis enregistrez — ou répondez simplement « oui ».",
       sources: [],
       simulation: true,
     };
