@@ -1,5 +1,5 @@
 "use client";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   useResource,
@@ -7,11 +7,17 @@ import {
   Loading,
   Feedback,
   Field,
+  Help,
   Badge,
+  labels,
+  label,
   send,
+  grade,
   dateTime,
+  slotWhen,
   type Criterion,
 } from "./common";
+import { History, type HistoryItem } from "./review";
 type Evaluation = {
   id: string;
   revision: number;
@@ -31,285 +37,418 @@ type Evaluation = {
   validee_le: string | null;
   criteres: Criterion[];
   notes: { critere_id: string; valeur: string | null; commentaire: string }[];
-  historique: {
-    id: string;
-    action: string;
-    date_action: string;
-    auteur: string;
-    motif: string | null;
-    avant: unknown;
-    apres: unknown;
-  }[];
+  historique: HistoryItem[];
 };
-export function Evaluations() {
+
+export function EvaluationsPage({ initialId }: { initialId?: string }) {
+  const router = useRouter();
+  const [selected, setSelected] = useState(initialId || "");
+  const open = (id: string) => {
+    setSelected(id);
+    router.replace(id ? "/evaluations?id=" + id : "/evaluations", {
+      scroll: false,
+    });
+    window.scrollTo({ top: 0 });
+  };
+  return selected ? (
+    <EvaluationDetail key={selected} id={selected} back={() => open("")} />
+  ) : (
+    <EvaluationList onOpen={open} />
+  );
+}
+
+function EvaluationList({ onOpen }: { onOpen: (id: string) => void }) {
   const [q, setQ] = useState(""),
     [etat, setEtat] = useState("");
   const r = useResource<{ items: Evaluation[] }>(
     "evaluations?q=" + encodeURIComponent(q) + "&etat=" + etat,
   );
+  const items = r.data?.items || [];
   return (
     <>
       <p className="eyebrow">ESPACE ÉVALUATEUR</p>
       <h1>Mes évaluations</h1>
-      <p>
-        Seules les affectations qui vous sont désignées sont accessibles. Les
-        pièces privées M1 ne sont pas partagées dans cet espace.
-      </p>
-      <div className="filter-bar">
-        <Field label="Candidat ou session">
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            maxLength={100}
-          />
-        </Field>
-        <Field label="État">
-          <select value={etat} onChange={(e) => setEtat(e.target.value)}>
-            <option value="">Tous</option>
-            <option value="brouillon">Brouillons</option>
-            <option value="validee">Validées</option>
-          </select>
-        </Field>
-      </div>
-      <Loading {...r} />
+      <ol className="mini-steps lead-steps">
+        <li>Cliquez sur « Noter » à côté d’un candidat.</li>
+        <li>
+          Saisissez les notes et enregistrez : vous pouvez revenir plus tard.
+        </li>
+        <li>
+          Quand tout est prêt, validez : les notes sont alors verrouillées.
+        </li>
+      </ol>
       <section className="panel">
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>Candidat</th>
-                <th>Session / épreuve</th>
-                <th>Créneau</th>
-                <th>Grille</th>
-                <th>État</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {r.data?.items.map((e) => (
-                <tr key={e.id}>
-                  <td>
-                    {e.candidat}
-                    <small className="m2-muted">{e.candidat_code}</small>
-                  </td>
-                  <td>
-                    {e.session}
-                    <br />
-                    {e.epreuve}
-                  </td>
-                  <td>
-                    {dateTime(e.debut)}
-                    <br />
-                    {e.lieu} · {e.commission}
-                  </td>
-                  <td>
-                    {e.grille_code} v{e.grille_numero}
-                  </td>
-                  <td>
-                    <Badge>{e.etat}</Badge>
-                  </td>
-                  <td>
-                    <Link href={"/evaluations/" + e.id}>
-                      Ouvrir l’évaluation
-                    </Link>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {r.data?.items.length === 0 && <p>Aucune évaluation affectée.</p>}
-        </div>
-      </section>
-    </>
-  );
-}
-function EvaluationForm({
-  evaluation: e,
-  refresh,
-}: {
-  evaluation: Evaluation;
-  refresh: () => Promise<unknown>;
-}) {
-  const a = useAction();
-  const [notes, setNotes] = useState(
-    e.criteres.map((c) => {
-      const n = e.notes.find((n) => n.critere_id === c.id);
-      return {
-        critereId: c.id,
-        valeur: n?.valeur == null ? "" : String(n.valeur),
-        commentaire: n?.commentaire || "",
-      };
-    }),
-  );
-  const [motif, setMotif] = useState(""),
-    [confirmed, setConfirmed] = useState(false),
-    [dirty, setDirty] = useState(false);
-  const locked = e.etat === "validee";
-  const update = (i: number, key: "valeur" | "commentaire", value: string) => {
-    setDirty(true);
-    setNotes((old) =>
-      old.map((n, index) => (index === i ? { ...n, [key]: value } : n)),
-    );
-  };
-  return (
-    <>
-      <Feedback {...a} />
-      <section className="panel">
-        <div className="actions">
-          <Badge>{locked ? "Validée · verrouillée" : "Brouillon"}</Badge>
-          {e.validee_le && <span>{dateTime(e.validee_le)}</span>}
-        </div>
-        <p>
-          {e.candidat} · {e.candidat_code}
-          <br />
-          {e.epreuve} · {e.session}
-          <br />
-          {dateTime(e.debut)} · {e.lieu} · {e.commission}
-          <br />
-          Grille : {e.grille_code} v{e.grille_numero} · {e.grille}
-        </p>
-        <p className="m2-muted">Dossier M1 : {e.candidature_id}</p>
-      </section>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void a.run(async () => {
-            await send("evaluations/" + e.id, "PATCH", {
-              revision: e.revision,
-              motif,
-              notes: notes.map((n) => ({
-                ...n,
-                valeur: n.valeur === "" ? null : Number(n.valeur),
-              })),
-            });
-            await refresh();
-            setDirty(false);
-          }, "Brouillon enregistré. Vous pouvez reprendre après reconnexion.");
-        }}
-      >
-        <section className="panel">
-          <h2>Notes par critère</h2>
-          {e.criteres.map((c, i) => (
-            <fieldset key={c.id} className="m2-criterion" disabled={locked}>
-              <legend>
-                {c.libelle} · coefficient {c.coefficient}
-              </legend>
-              <Field label={"Note de " + c.note_min + " à " + c.note_max}>
-                <input
-                  aria-label={"Note " + c.libelle}
-                  type="number"
-                  step="any"
-                  min={c.note_min}
-                  max={c.note_max}
-                  value={notes[i].valeur}
-                  onChange={(event) => update(i, "valeur", event.target.value)}
-                />
-              </Field>
-              <Field
-                label={
-                  "Commentaire" +
-                  (c.commentaire_requis ? " (obligatoire à la validation)" : "")
-                }
-              >
-                <textarea
-                  maxLength={4000}
-                  value={notes[i].commentaire}
-                  onChange={(event) =>
-                    update(i, "commentaire", event.target.value)
-                  }
-                />
-              </Field>
-            </fieldset>
-          ))}
-          {!locked && (
-            <>
-              <Field label="Motif de correction (obligatoire pour modifier une valeur déjà enregistrée)">
-                <textarea
-                  value={motif}
-                  maxLength={2000}
-                  onChange={(event) => setMotif(event.target.value)}
-                />
-              </Field>
-              <button className="primary" disabled={a.busy}>
-                Enregistrer le brouillon
-              </button>
-            </>
-          )}
-          {locked && (
-            <p>
-              Les notes sont verrouillées. La procédure officielle de correction
-              après validation reste à valider par l’ISCAE.
-            </p>
-          )}
-        </section>
-      </form>
-      {!locked && (
-        <section className="panel">
-          <h2>Valider l’évaluation</h2>
-          <p>
-            Enregistrez le brouillon avant validation. Toutes les notes et les
-            commentaires configurés obligatoires doivent être présents.
-          </p>
-          <label className="m2-check">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(event) => setConfirmed(event.target.checked)}
-            />{" "}
-            Je confirme les notes enregistrées et leur verrouillage.
-          </label>
-          <button
-            className="primary"
-            disabled={!confirmed || dirty || a.busy}
-            onClick={() =>
-              void a.run(async () => {
-                await send("evaluations/" + e.id + "/validation", "POST", {
-                  revision: e.revision,
-                });
-                await refresh();
-              }, "Évaluation validée et verrouillée.")
-            }
+        <div className="filter-bar">
+          <Field
+            label="Rechercher"
+            help="Tapez le nom d’un candidat ou d’une session pour filtrer la liste."
           >
-            Valider définitivement
-          </button>
-          {dirty && (
-            <p>Enregistrez vos changements pour activer la validation.</p>
-          )}
-        </section>
-      )}
-      <section className="panel">
-        <h2>Historique des modifications</h2>
-        {e.historique.map((h) => (
-          <details key={h.id}>
-            <summary>
-              {dateTime(h.date_action)} · {h.auteur} · {h.action}
-            </summary>
-            <p>Motif : {h.motif || "Première saisie / validation"}</p>
-            <div className="m2-audit">
-              <pre>{JSON.stringify(h.avant, null, 2)}</pre>
-              <span>→</span>
-              <pre>{JSON.stringify(h.apres, null, 2)}</pre>
-            </div>
-          </details>
-        ))}
+            <input
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              maxLength={100}
+              placeholder="Nom du candidat ou de la session"
+            />
+          </Field>
+          <Field
+            label="Afficher"
+            help="« À terminer » : notes pas encore validées. « Validées » : notes verrouillées, en lecture seule."
+          >
+            <select value={etat} onChange={(e) => setEtat(e.target.value)}>
+              <option value="">Tout</option>
+              <option value="brouillon">À terminer</option>
+              <option value="validee">Validées</option>
+            </select>
+          </Field>
+        </div>
+        <Loading loading={r.loading && !r.data} error={r.error} />
+        {r.data && items.length === 0 && (
+          <p className="muted empty-state">
+            {q || etat
+              ? "Aucune évaluation ne correspond à ces filtres."
+              : "Aucun candidat ne vous est confié pour l’instant. La coordination vous inscrira dans un jury."}
+          </p>
+        )}
+        {items.length > 0 && (
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Candidat</th>
+                  <th>Épreuve</th>
+                  <th>Quand et où</th>
+                  <th>État</th>
+                  <th>
+                    <span className="visually-hidden">Action</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((e) => (
+                  <tr key={e.id}>
+                    <td>
+                      <strong>{e.candidat}</strong>
+                      <small>{e.candidat_code}</small>
+                    </td>
+                    <td>
+                      {e.epreuve}
+                      <small>{e.session}</small>
+                    </td>
+                    <td>
+                      {slotWhen(e.debut, e.fin)}
+                      <small>
+                        {e.lieu} · {e.commission}
+                      </small>
+                    </td>
+                    <td>
+                      <Badge tone={e.etat === "validee" ? "ok" : "wait"}>
+                        {label(labels.evaluation, e.etat)}
+                      </Badge>
+                    </td>
+                    <td>
+                      <button
+                        className={
+                          e.etat === "validee" ? "secondary" : "primary"
+                        }
+                        onClick={() => onOpen(e.id)}
+                      >
+                        {e.etat === "validee" ? "Voir" : "Noter"}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     </>
   );
 }
-export function EvaluationDetail({ id }: { id: string }) {
+
+function EvaluationDetail({ id, back }: { id: string; back: () => void }) {
   const r = useResource<Evaluation>("evaluations/" + id);
+  // Les messages vivent ici : le formulaire est recréé à chaque nouvelle révision.
+  const saving = useAction(),
+    validating = useAction();
   return (
     <>
-      <Link href="/evaluations">← Mes évaluations</Link>
-      <h1>Évaluation</h1>
-      <Loading {...r} />
+      <button className="back-link text-button" onClick={back}>
+        ← Retour à ma liste
+      </button>
+      <p className="eyebrow">ESPACE ÉVALUATEUR</p>
+      <h1>{r.data ? "Noter " + r.data.candidat : "Évaluation"}</h1>
+      <Loading loading={r.loading && !r.data} error={r.error} />
       {r.data && (
         <EvaluationForm
           key={id + ":" + r.data.revision}
           evaluation={r.data}
           refresh={r.refresh}
+          back={back}
+          saving={saving}
+          validating={validating}
         />
       )}
+    </>
+  );
+}
+
+const num = (v: string | null) => (v === "" || v === null ? null : Number(v));
+function EvaluationForm({
+  evaluation: e,
+  refresh,
+  back,
+  saving: a,
+  validating: v,
+}: {
+  evaluation: Evaluation;
+  refresh: () => Promise<unknown>;
+  back: () => void;
+  saving: ReturnType<typeof useAction>;
+  validating: ReturnType<typeof useAction>;
+}) {
+  const saved = (critereId: string) =>
+    e.notes.find((n) => n.critere_id === critereId);
+  const [notes, setNotes] = useState(
+    e.criteres.map((c) => {
+      const n = saved(c.id);
+      return {
+        critereId: c.id,
+        valeur: n?.valeur == null ? "" : String(Number(n.valeur)),
+        commentaire: n?.commentaire || "",
+      };
+    }),
+  );
+  const [motif, setMotif] = useState(""),
+    [confirmed, setConfirmed] = useState(false);
+  const locked = e.etat === "validee";
+  const changed = (n: (typeof notes)[number]) => {
+    const before = saved(n.critereId);
+    return (
+      num(before?.valeur ?? null) !== num(n.valeur) ||
+      (before?.commentaire || "") !== n.commentaire
+    );
+  };
+  const dirty = notes.some(changed);
+  // Même règle que le serveur : corriger une valeur déjà enregistrée demande une raison.
+  const needsReason = notes.some((n) => {
+    const before = saved(n.critereId);
+    return (
+      before &&
+      (before.valeur !== null || before.commentaire.trim()) &&
+      changed(n)
+    );
+  });
+  const filled = notes.filter((n) => n.valeur !== "").length;
+  const update = (i: number, key: "valeur" | "commentaire", value: string) =>
+    setNotes((old) =>
+      old.map((n, index) => (index === i ? { ...n, [key]: value } : n)),
+    );
+  async function save() {
+    return send<{ revision: number }>("evaluations/" + e.id, "PATCH", {
+      revision: e.revision,
+      motif,
+      notes: notes.map((n) => ({ ...n, valeur: num(n.valeur) })),
+    });
+  }
+  return (
+    <>
+      <section className="panel eval-summary">
+        <div>
+          <h2>{e.candidat}</h2>
+          <p className="muted">{e.candidat_code}</p>
+        </div>
+        <dl className="facts">
+          <div>
+            <dt>Épreuve</dt>
+            <dd>
+              {e.epreuve} · {e.session}
+            </dd>
+          </div>
+          <div>
+            <dt>Quand et où</dt>
+            <dd>
+              {slotWhen(e.debut, e.fin)} · {e.lieu} · {e.commission}
+            </dd>
+          </div>
+          <div>
+            <dt>Grille</dt>
+            <dd>
+              {e.grille} (version {e.grille_numero})
+            </dd>
+          </div>
+          <div>
+            <dt>État</dt>
+            <dd>
+              <Badge tone={locked ? "ok" : "wait"}>
+                {locked
+                  ? "Validée le " + dateTime(e.validee_le!)
+                  : filled +
+                    " note(s) sur " +
+                    e.criteres.length +
+                    " remplie(s)"}
+              </Badge>
+            </dd>
+          </div>
+        </dl>
+      </section>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void a.run(async () => {
+            await save();
+            await refresh();
+          }, "Notes enregistrées. Vous pouvez revenir plus tard pour terminer.");
+        }}
+      >
+        <section className="panel">
+          <h2 className="with-help">
+            Notes
+            <Help text="Une note par critère, dans le barème indiqué. Les commentaires marqués « obligatoire » sont nécessaires pour valider." />
+          </h2>
+          {e.criteres.map((c, i) => (
+            <fieldset key={c.id} className="m2-criterion" disabled={locked}>
+              <legend>
+                {c.libelle}
+                {Number(c.coefficient) !== 1 && (
+                  <small className="m2-muted inline">
+                    {" "}
+                    · poids {grade(Number(c.coefficient))}
+                  </small>
+                )}
+              </legend>
+              <div className="note-grid">
+                <Field
+                  label={
+                    "Note (de " +
+                    grade(Number(c.note_min)) +
+                    " à " +
+                    grade(Number(c.note_max)) +
+                    ")"
+                  }
+                  help={
+                    "Écrivez un nombre entre " +
+                    grade(Number(c.note_min)) +
+                    " et " +
+                    grade(Number(c.note_max)) +
+                    ". Les décimales sont acceptées (ex. 14,5)."
+                  }
+                >
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="any"
+                    min={c.note_min}
+                    max={c.note_max}
+                    value={notes[i].valeur}
+                    onChange={(event) =>
+                      update(i, "valeur", event.target.value)
+                    }
+                  />
+                </Field>
+                <Field
+                  label={
+                    "Commentaire" +
+                    (c.commentaire_requis ? " (obligatoire)" : "")
+                  }
+                  help={
+                    c.commentaire_requis
+                      ? "Obligatoire pour valider : justifiez votre note en quelques mots."
+                      : "Facultatif : une remarque utile pour la coordination."
+                  }
+                >
+                  <textarea
+                    maxLength={4000}
+                    rows={2}
+                    value={notes[i].commentaire}
+                    onChange={(event) =>
+                      update(i, "commentaire", event.target.value)
+                    }
+                  />
+                </Field>
+              </div>
+            </fieldset>
+          ))}
+          {!locked && needsReason && (
+            <Field
+              label="Pourquoi modifiez-vous une note déjà enregistrée ?"
+              help="Une note ou un commentaire déjà enregistré a changé. La raison est gardée dans l’historique, avec l’ancienne et la nouvelle valeur."
+            >
+              <textarea
+                value={motif}
+                required
+                maxLength={2000}
+                rows={2}
+                placeholder="Ex. erreur de saisie"
+                onChange={(event) => setMotif(event.target.value)}
+              />
+            </Field>
+          )}
+          <Feedback {...a} />
+          {!locked && (
+            <div className="form-actions">
+              <button className="secondary" disabled={a.busy || !dirty}>
+                Enregistrer (je termine plus tard)
+              </button>
+            </div>
+          )}
+          {locked && <Feedback {...v} />}
+          {locked && (
+            <p className="notice">
+              Ces notes sont validées et verrouillées. La procédure de
+              correction après validation reste à définir avec l’ISCAE.
+            </p>
+          )}
+        </section>
+      </form>
+      {!locked && (
+        <section className="panel validate-panel">
+          <h2 className="with-help">
+            Valider l’évaluation
+            <Help text="Valider envoie vos notes à la coordination et les verrouille : vous ne pourrez plus les modifier. Les modifications non enregistrées sont enregistrées automatiquement avant." />
+          </h2>
+          <label className="m2-check">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(event) => setConfirmed(event.target.checked)}
+            />
+            J’ai vérifié mes notes. Je comprends qu’elles ne pourront plus être
+            modifiées.
+          </label>
+          <Feedback {...v} />
+          <div className="form-actions">
+            <button
+              className="primary"
+              disabled={
+                !confirmed || v.busy || a.busy || (needsReason && !motif.trim())
+              }
+              onClick={() =>
+                void v.run(async () => {
+                  const revision = dirty ? (await save()).revision : e.revision;
+                  await send("evaluations/" + e.id + "/validation", "POST", {
+                    revision,
+                  });
+                  await refresh();
+                }, "Évaluation validée et verrouillée. Merci !")
+              }
+            >
+              Valider définitivement
+            </button>
+            {filled < e.criteres.length && (
+              <small className="m2-muted inline">
+                Il manque encore {e.criteres.length - filled} note(s).
+              </small>
+            )}
+          </div>
+        </section>
+      )}
+      {locked && (
+        <button className="secondary" onClick={back}>
+          ← Revenir à ma liste
+        </button>
+      )}
+      <History items={e.historique} criteria={e.criteres} />
     </>
   );
 }

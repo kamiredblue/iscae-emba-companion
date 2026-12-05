@@ -1,20 +1,25 @@
 "use client";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import {
   useResource,
   useAction,
   Loading,
   Feedback,
   Field,
+  Group,
+  Help,
   Badge,
+  labels,
+  label,
   send,
+  grade,
   dateTime,
   type Plan,
-  type Session,
   type Exam,
 } from "./common";
 import type { ResultRow } from "@/server/m2-results";
-type Rule = {
+import { Admissions } from "./admissions";
+export type Rule = {
   id: string;
   numero: number;
   nature: string;
@@ -22,7 +27,28 @@ type Rule = {
   etat: string;
   parametres: { coefficients: Record<string, number>; decimales: number };
 };
-export function Results({ plan }: { plan: Plan }) {
+function ruleSummary(rule: Rule, exams: { id: string; libelle: string }[]) {
+  return (
+    exams
+      .map((e) =>
+        rule.parametres.coefficients[e.id] === undefined
+          ? e.libelle + " : pas de poids (règle à refaire)"
+          : e.libelle + " × " + grade(rule.parametres.coefficients[e.id], 3),
+      )
+      .join(" · ") +
+    " · arrondi à " +
+    rule.parametres.decimales +
+    " chiffre(s) après la virgule"
+  );
+}
+
+export function Results({
+  plan,
+  canConfigure,
+}: {
+  plan: Plan;
+  canConfigure: boolean;
+}) {
   const [exam, setExam] = useState(""),
     [commission, setCommission] = useState(""),
     [candidate, setCandidate] = useState("");
@@ -34,30 +60,55 @@ export function Results({ plan }: { plan: Plan }) {
     "sessions-concours/" + plan.id + "/resultats?" + params.toString();
   const r = useResource<{ items: ResultRow[]; regle: Rule | null }>(path),
     a = useAction();
+  const exams = plan.epreuves.filter((e) => !exam || e.id === exam);
+  const exportUrl = (format: string) =>
+    "/api/v1/sessions-concours/" +
+    plan.id +
+    "/export?" +
+    params.toString() +
+    "&format=" +
+    format;
+  const rule = r.data?.regle;
   return (
     <>
-      <Feedback {...a} />
       <section className="panel">
-        <h2>Suivi des résultats</h2>
-        <p>
-          Le calcul reste en attente si une présence, une note validée, une
-          affectation ou une règle publiée manque. Une absence ne devient pas
-          automatiquement un zéro. Aucune décision d’admission n’est déduite.
-        </p>
-        {r.data?.regle && (
-          <p className="notice">
-            <strong>
-              {r.data.regle.nature === "fictive"
-                ? "RÈGLE FICTIVE · ESSAIS UNIQUEMENT"
-                : "Règle configurée comme officielle"}{" "}
-              · v{r.data.regle.numero}
-            </strong>
-            <br />
-            {r.data.regle.reference}
+        <h2 className="with-help">
+          Règle de calcul
+          <Help text="La règle indique combien compte chaque épreuve dans la note finale (son « poids ») et comment arrondir." />
+        </h2>
+        {r.data && !rule && (
+          <div className="notice">
+            <strong>Il manque la règle de calcul.</strong> Sans elle, la note
+            finale reste « en attente ».{" "}
+            {canConfigure
+              ? "Vous pouvez la créer ci-dessous."
+              : "Elle est préparée par l’administration fonctionnelle (menu « Grilles et règles »)."}
+          </div>
+        )}
+        {rule && (
+          <p>
+            <Badge tone={rule.nature === "fictive" ? "warn" : "ok"}>
+              {label(labels.regle, rule.nature)}
+            </Badge>{" "}
+            Version {rule.numero} : {ruleSummary(rule, plan.epreuves)}.
+            <small className="m2-muted">Référence : {rule.reference}</small>
           </p>
         )}
-        <div className="question-grid">
-          <Field label="Épreuve">
+        {canConfigure && r.data && plan.etat !== "cloturee" && (
+          <details className="rule-edit" open={!rule}>
+            <summary>{rule ? "Modifier la règle" : "Créer la règle"}</summary>
+            <RuleForm sessionId={plan.id} onSaved={r.refresh} />
+          </details>
+        )}
+      </section>
+      <section className="panel">
+        <h2 className="with-help">
+          Résultats
+          <Help text="La note finale se calcule toute seule quand : les notes sont validées par les évaluateurs, la présence est indiquée et une règle de calcul existe. Sinon, la raison de l’attente est affichée." />
+        </h2>
+        <Feedback {...a} />
+        <div className="question-grid three">
+          <Field label="Épreuve" help="Affichez une seule épreuve.">
             <select value={exam} onChange={(e) => setExam(e.target.value)}>
               <option value="">Toutes</option>
               {plan.epreuves.map((e) => (
@@ -67,12 +118,12 @@ export function Results({ plan }: { plan: Plan }) {
               ))}
             </select>
           </Field>
-          <Field label="Commission">
+          <Field label="Jury" help="Affichez les candidats d’un seul jury.">
             <select
               value={commission}
               onChange={(e) => setCommission(e.target.value)}
             >
-              <option value="">Toutes</option>
+              <option value="">Tous</option>
               {plan.commissions.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.libelle}
@@ -80,7 +131,7 @@ export function Results({ plan }: { plan: Plan }) {
               ))}
             </select>
           </Field>
-          <Field label="Candidat">
+          <Field label="Candidat" help="Affichez un seul candidat.">
             <select
               value={candidate}
               onChange={(e) => setCandidate(e.target.value)}
@@ -88,266 +139,353 @@ export function Results({ plan }: { plan: Plan }) {
               <option value="">Tous</option>
               {[
                 ...new Map(
-                  plan.affectations.map((a) => [a.candidature_id, a]),
+                  plan.affectations.map((x) => [x.candidature_id, x]),
                 ).values(),
-              ].map((a) => (
-                <option key={a.candidature_id} value={a.candidature_id}>
-                  {a.candidat} · {a.candidat_code}
+              ].map((x) => (
+                <option key={x.candidature_id} value={x.candidature_id}>
+                  {x.candidat} · {x.candidat_code}
                 </option>
               ))}
             </select>
           </Field>
         </div>
-        <div className="actions">
-          <button
-            className="primary"
-            disabled={a.busy || plan.etat === "cloturee"}
-            onClick={() =>
-              void a.run(async () => {
-                await send(path, "POST", {});
-                await r.refresh();
-              }, "Calcul et motifs d’attente archivés dans un instantané traçable.")
-            }
-          >
-            Calculer et archiver
-          </button>
-          {["csv", "xlsx", "pdf"].map((format) => (
-            <a
-              key={format}
-              className="secondary"
-              href={
-                "/api/v1/sessions-concours/" +
-                plan.id +
-                "/export?" +
-                params.toString() +
-                "&format=" +
-                format
-              }
-            >
-              Exporter {format.toUpperCase()}
+        <div className="actions bulk-actions">
+          <span className="with-help">
+            <strong>Télécharger :</strong>
+            <Help text="Le fichier contient les résultats affichés (avec les filtres choisis). Excel et CSV s’ouvrent dans un tableur ; le PDF s’imprime." />
+          </span>
+          {[
+            ["xlsx", "Excel"],
+            ["csv", "CSV"],
+            ["pdf", "PDF"],
+          ].map(([format, name]) => (
+            <a key={format} className="secondary" href={exportUrl(format)}>
+              {name}
             </a>
           ))}
-        </div>
-      </section>
-      <Loading {...r} />
-      {r.data?.items.map((row) => (
-        <section className="panel" key={row.candidature_id}>
-          <h2>
-            {row.candidat} · {row.candidat_code}
-          </h2>
-          <div className="actions">
-            <Badge>
-              {row.etat === "calcule"
-                ? "Calcul disponible"
-                : "Calcul en attente"}
-            </Badge>
-            {row.note !== null && <strong>{row.note} /20</strong>}
-          </div>
-          {row.motifs.length > 0 && (
-            <ul>
-              {row.motifs.map((m, i) => (
-                <li key={i}>{m}</li>
-              ))}
-            </ul>
+          {plan.etat !== "cloturee" && (
+            <>
+              <button
+                className="secondary"
+                disabled={a.busy}
+                onClick={() =>
+                  void a.run(async () => {
+                    await send(path, "POST", {});
+                    await r.refresh();
+                  }, "Résultats archivés : une copie datée est conservée.")
+                }
+              >
+                Archiver les résultats
+              </button>
+              <Help text="Enregistre une copie datée des résultats actuels, par exemple avant de les transmettre au jury. Si une note change ensuite, l’archive n’est plus considérée comme à jour." />
+            </>
           )}
-          <p className="m2-muted">
-            {row.calcule_le
-              ? "Instantané courant archivé le " + dateTime(row.calcule_le)
-              : "Les sources actuelles ne sont pas encore archivées. Les anciennes valeurs ne sont jamais réutilisées si les sources changent."}
-          </p>
+        </div>
+        <Loading {...r} />
+        {r.data && r.data.items.length === 0 && (
+          <p className="muted">Aucun candidat inscrit pour ces filtres.</p>
+        )}
+        {r.data && r.data.items.length > 0 && (
           <div className="table-scroll">
-            <table>
+            <table className="results-table">
               <thead>
                 <tr>
-                  <th>Épreuve</th>
-                  <th>Commission / présence</th>
-                  <th>Évaluations</th>
-                  <th>Note selon la règle</th>
+                  <th>Candidat</th>
+                  {exams.map((e: Exam) => (
+                    <th key={e.id}>{e.libelle}</th>
+                  ))}
+                  <th>Note finale</th>
+                  <th>État</th>
                 </tr>
               </thead>
               <tbody>
-                {row.epreuves
-                  .filter(
-                    (e) =>
-                      (!exam || e.id === exam) &&
-                      (!commission || e.commission_id === commission),
-                  )
-                  .map((e) => (
-                    <tr key={e.id}>
-                      <td>{e.libelle}</td>
+                {r.data.items.map((row) => (
+                  <Fragment key={row.candidature_id}>
+                    <tr>
                       <td>
-                        {e.commission || "Non affecté"}
-                        <br />
-                        {e.presence || "Non relevée"}
+                        <strong>{row.candidat}</strong>
+                        <small>{row.candidat_code}</small>
+                      </td>
+                      {exams.map((e) => {
+                        const x = row.epreuves.find((p) => p.id === e.id);
+                        return (
+                          <td key={e.id}>
+                            {x?.note === null || x?.note === undefined
+                              ? "—"
+                              : grade(x.note, 3) + " /20"}
+                            {x && (
+                              <small>
+                                {x.presence
+                                  ? label(labels.presence, x.presence)
+                                  : x.commission
+                                    ? "Présence non indiquée"
+                                    : "Non inscrit"}
+                              </small>
+                            )}
+                          </td>
+                        );
+                      })}
+                      <td>
+                        <strong className="final-grade">
+                          {row.note === null
+                            ? "—"
+                            : grade(row.note, 4) + " /20"}
+                        </strong>
                       </td>
                       <td>
-                        {e.evaluations.map((v) => (
-                          <div key={v.id}>
-                            {v.evaluateur} · {v.etat} · {v.grille}
-                            {v.note !== null
-                              ? " · " + v.note.toFixed(3) + "/20"
-                              : ""}
-                          </div>
-                        ))}
-                      </td>
-                      <td>
-                        {e.note === null
-                          ? "En attente"
-                          : e.note.toFixed(3) + " /20"}
+                        <Badge tone={row.etat === "calcule" ? "ok" : "wait"}>
+                          {row.etat === "calcule" ? "Calculée" : "En attente"}
+                        </Badge>
+                        {row.calcule_le && (
+                          <small>Archivée le {dateTime(row.calcule_le)}</small>
+                        )}
                       </td>
                     </tr>
-                  ))}
+                    {(row.motifs.length > 0 ||
+                      row.epreuves.some((x) => x.evaluations.length)) && (
+                      <tr className="detail-row">
+                        <td colSpan={exams.length + 3}>
+                          <details>
+                            <summary>
+                              {row.motifs.length
+                                ? "Pourquoi en attente ? (" +
+                                  row.motifs.length +
+                                  ")"
+                                : "Détail des notes"}
+                            </summary>
+                            {row.motifs.length > 0 && (
+                              <ul>
+                                {row.motifs.map((m, i) => (
+                                  <li key={i}>{m}</li>
+                                ))}
+                              </ul>
+                            )}
+                            {row.epreuves
+                              .filter((x) => !exam || x.id === exam)
+                              .map((x) => (
+                                <p key={x.id} className="small">
+                                  <strong>{x.libelle}</strong>
+                                  {x.commission
+                                    ? " · " + x.commission
+                                    : ""} :{" "}
+                                  {x.evaluations.length
+                                    ? x.evaluations
+                                        .map(
+                                          (v) =>
+                                            v.evaluateur +
+                                            " " +
+                                            (v.note === null
+                                              ? "(" +
+                                                label(
+                                                  labels.evaluation,
+                                                  v.etat,
+                                                ).toLowerCase() +
+                                                ")"
+                                              : grade(v.note, 3) + "/20"),
+                                        )
+                                        .join(", ")
+                                    : "aucun évaluateur"}
+                                </p>
+                              ))}
+                          </details>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                ))}
               </tbody>
             </table>
           </div>
-        </section>
-      ))}
+        )}
+      </section>
+      {r.data && !exam && !commission && !candidate && (
+        <Admissions plan={plan} rows={r.data.items} />
+      )}
     </>
   );
 }
+
 type Config = {
   id: string;
   libelle: string;
   etat: string;
-  epreuves: Exam[];
+  epreuves: { id: string; libelle: string; type: string }[];
   regles: Rule[];
 };
-function RuleForm({
-  config,
-  refresh,
+const PROVISIONAL = "Règle provisoire, en attente de validation par l’ISCAE";
+
+/** Formulaire de règle de calcul (administration fonctionnelle). */
+export function RuleForm({
+  sessionId,
+  onSaved,
 }: {
-  config: Config;
-  refresh: () => Promise<unknown>;
+  sessionId: string;
+  onSaved?: () => unknown;
 }) {
+  const config = useResource<Config>(
+    "sessions-concours/" + sessionId + "/regles",
+  );
   const a = useAction();
-  const active = config.regles.find((r) => r.etat === "publie");
+  const active = config.data?.regles.find((r) => r.etat === "publie");
+  const [nature, setNature] = useState<string>("");
+  const kind = nature || active?.nature || "fictive";
+  if (!config.data) return <Loading {...config} />;
+  const c = config.data;
+  const closed = c.etat === "cloturee";
   return (
-    <section className="panel">
-      <h2>Publier une règle de calcul</h2>
-      <p>
-        Algorithme disponible : normaliser chaque critère sur 20 ; pondérer les
-        critères ; faire la moyenne simple des évaluateurs affectés à l’épreuve
-        ; pondérer les épreuves ; arrondir le résultat final au nombre de
-        décimales configuré. Toute autre règle nécessite un autre algorithme
-        validé.
-      </p>
+    <div className="rule-form">
       <Feedback {...a} />
-      <form
-        key={active?.id || "new"}
-        onSubmit={(e) => {
-          e.preventDefault();
-          const d = new FormData(e.currentTarget);
-          void a.run(async () => {
-            await send("sessions-concours/" + config.id + "/regles", "POST", {
-              nature: String(d.get("nature")),
-              reference: String(d.get("reference")),
-              confirmation: d.get("confirmation") === "on",
-              algorithmeCode: "moyenne_ponderee_sur20",
-              coefficients: Object.fromEntries(
-                config.epreuves.map((e) => [e.id, Number(d.get(e.id))]),
-              ),
-              decimales: Number(d.get("decimales")),
-            });
-            await refresh();
-          }, "Nouvelle règle publiée. Les anciens instantanés restent conservés.");
-        }}
-      >
-        <div className="question-grid">
-          <Field label="Nature de la règle">
-            <select name="nature" defaultValue="fictive">
-              <option value="fictive">Fictive · essais uniquement</option>
-              <option value="officielle">
-                Officielle · source et approbation requises
-              </option>
-            </select>
-          </Field>
-          <Field label="Référence de la règle et de son approbation">
+      <div className="how-it-works">
+        <strong>Comment la note finale est calculée ?</strong>
+        <ol>
+          <li>Chaque critère est ramené sur 20.</li>
+          <li>
+            On fait la moyenne des critères, en tenant compte de leur poids
+            (fixé dans la grille).
+          </li>
+          <li>On fait la moyenne des évaluateurs d’une même épreuve.</li>
+          <li>
+            On fait la moyenne des épreuves avec les poids ci-dessous, puis on
+            arrondit.
+          </li>
+        </ol>
+        <p className="small muted">
+          Une absence ou une note non validée laisse le résultat « en attente »
+          : aucun zéro n’est mis automatiquement. Ces règles restent à valider
+          par l’ISCAE.
+        </p>
+      </div>
+      {c.epreuves.length === 0 ? (
+        <p className="notice">
+          Cette session n’a pas encore d’épreuve : la coordination doit d’abord
+          les créer (étape 1 du concours).
+        </p>
+      ) : (
+        <form
+          key={active?.id || "new"}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const d = new FormData(e.currentTarget);
+            void a.run(async () => {
+              await send("sessions-concours/" + c.id + "/regles", "POST", {
+                nature: kind,
+                reference: String(d.get("reference")),
+                confirmation: d.get("confirmation") === "on",
+                algorithmeCode: "moyenne_ponderee_sur20",
+                coefficients: Object.fromEntries(
+                  c.epreuves.map((x) => [x.id, Number(d.get(x.id))]),
+                ),
+                decimales: Number(d.get("decimales")),
+              });
+              await config.refresh();
+              await onSaved?.();
+            }, "Règle publiée. Les résultats utilisent maintenant cette version.");
+          }}
+        >
+          <div className="question-grid">
+            {c.epreuves.map((x) => (
+              <Field
+                key={x.id}
+                label={"Poids de « " + x.libelle + " »"}
+                help="Combien compte cette épreuve dans la note finale. Exemple : écrit 2 et oral 1 → l’écrit compte deux fois plus que l’oral."
+              >
+                <input
+                  type="number"
+                  name={x.id}
+                  required
+                  min="0.001"
+                  max="1000"
+                  step="any"
+                  defaultValue={active?.parametres.coefficients[x.id] ?? 1}
+                />
+              </Field>
+            ))}
+            <Field
+              label="Chiffres après la virgule"
+              help="L’arrondi de la note finale. Avec 2, une note s’affiche par exemple 14,67 / 20."
+            >
+              <select
+                name="decimales"
+                defaultValue={String(active?.parametres.decimales ?? 2)}
+              >
+                {[0, 1, 2, 3, 4].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          <Group
+            label="Type de règle"
+            help="Provisoire : pour préparer et tester le calcul. Officielle : uniquement si l’ISCAE a validé cette règle par écrit."
+          >
+            <div className="segmented">
+              {[
+                ["fictive", "Provisoire"],
+                ["officielle", "Officielle (validée par l’ISCAE)"],
+              ].map(([value, name]) => (
+                <label key={value}>
+                  <input
+                    type="radio"
+                    name="nature"
+                    checked={kind === value}
+                    onChange={() => setNature(value)}
+                  />
+                  {name}
+                </label>
+              ))}
+            </div>
+          </Group>
+          <Field
+            label="Référence"
+            help="Le document qui justifie cette règle, par exemple « Décision du comité du 12/01/2027 ». Pour une règle provisoire, le texte proposé suffit."
+          >
             <input
+              key={kind}
               name="reference"
               required
               minLength={5}
               maxLength={500}
+              placeholder="Ex. Décision du comité pédagogique du 12/01/2027"
               defaultValue={
-                active?.reference || "Essai fictif · non approuvé par ISCAE"
+                active?.nature === kind
+                  ? active.reference
+                  : kind === "fictive"
+                    ? PROVISIONAL
+                    : ""
               }
             />
           </Field>
-          <Field label="Décimales du résultat final">
-            <input
-              name="decimales"
-              type="number"
-              required
-              min={0}
-              max={4}
-              defaultValue={active?.parametres.decimales ?? 2}
-            />
-          </Field>
-          {config.epreuves.map((e) => (
-            <Field key={e.id} label={"Coefficient de l’épreuve " + e.libelle}>
-              <input
-                type="number"
-                name={e.id}
-                required
-                min="0.001"
-                max="1000"
-                step="any"
-                defaultValue={active?.parametres.coefficients[e.id] ?? 1}
-              />
-            </Field>
-          ))}
-        </div>
-        <label className="m2-check">
-          <input type="checkbox" name="confirmation" required /> Je confirme que
-          cet algorithme et tous ses paramètres correspondent à la référence
-          indiquée. Une règle fictive sert uniquement aux essais.
-        </label>
-        <button
-          className="primary"
-          disabled={
-            a.busy || !config.epreuves.length || config.etat === "cloturee"
-          }
-        >
-          Publier une nouvelle version
-        </button>
-      </form>
-      <h3>Versions conservées</h3>
-      {config.regles.map((r) => (
-        <p key={r.id}>
-          v{r.numero} · {r.nature} · {r.etat} · {r.reference}
-        </p>
-      ))}
-    </section>
-  );
-}
-export function Rules() {
-  const sessions = useResource<{ items: Session[] }>("sessions-concours");
-  const [id, setId] = useState("");
-  const config = useResource<Config>(
-    id ? "sessions-concours/" + id + "/regles" : null,
-  );
-  return (
-    <>
-      <p className="eyebrow">ADMINISTRATION FONCTIONNELLE</p>
-      <h1>Règles de calcul</h1>
-      <p>
-        Aucune formule officielle n’est préconfigurée. Chaque session utilise
-        une règle publiée et référencée.
-      </p>
-      <Loading {...sessions} />
-      <Field label="Session">
-        <select value={id} onChange={(e) => setId(e.target.value)}>
-          <option value="">Choisir une session</option>
-          {sessions.data?.items.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.libelle} · {s.campagne}
-            </option>
-          ))}
-        </select>
-      </Field>
-      <Loading {...config} />
-      {config.data && config.data.id === id && (
-        <RuleForm config={config.data} refresh={config.refresh} />
+          <div className="check-row">
+            <label className="m2-check">
+              <input type="checkbox" name="confirmation" required />
+              Je confirme que ces poids et cet arrondi correspondent à la
+              référence indiquée.
+            </label>
+            <Help text="Cette confirmation est demandée parce que la règle détermine les notes finales des candidats." />
+          </div>
+          <div className="form-actions">
+            <button className="primary" disabled={a.busy || closed}>
+              {active ? "Publier la nouvelle version" : "Publier la règle"}
+            </button>
+          </div>
+        </form>
       )}
-    </>
+      {c.regles.length > 0 && (
+        <details className="history">
+          <summary>Versions précédentes ({c.regles.length})</summary>
+          <ul>
+            {c.regles.map((r) => (
+              <li key={r.id}>
+                Version {r.numero} · {label(labels.regle, r.nature)} ·{" "}
+                {r.etat === "publie" ? "en vigueur" : "remplacée"} ·{" "}
+                {ruleSummary(r, c.epreuves)} · {r.reference}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
   );
 }

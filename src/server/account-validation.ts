@@ -29,7 +29,7 @@ export const createAccountSchema = z
   .object({
     name: z.string().trim().min(2).max(150),
     email: z.email().trim().toLowerCase().max(254),
-    password: z.string().min(12).max(128),
+    password: z.string().min(8).max(128),
     ...permissions,
   })
   .strict()

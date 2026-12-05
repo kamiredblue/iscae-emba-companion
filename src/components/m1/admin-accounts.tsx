@@ -8,6 +8,20 @@ import {
   type ManagedCampaign,
   type Role,
 } from "@/lib/account-types";
+import { Field, Help } from "../m2/common";
+import { DemoModeSetting } from "./demo-setting";
+
+/** Ce que permet chaque rôle, en une phrase. */
+const roleHelp: Record<Role, string> = {
+  candidat: "Peut créer, remplir et déposer son dossier de candidature.",
+  coordination:
+    "Vérifie les dossiers et organise le concours, uniquement pour les campagnes cochées plus bas.",
+  evaluateur: "Note les candidats qui lui sont confiés par la coordination.",
+  admin_fonctionnel:
+    "Prépare les grilles de notation et les règles de calcul des notes.",
+  admin_technique:
+    "Crée les comptes et attribue les rôles (cette page). Ne donne pas accès aux dossiers.",
+};
 
 type Permissions = { roles: Role[]; campagneIds: string[] };
 function PermissionFields({
@@ -24,32 +38,40 @@ function PermissionFields({
   return (
     <>
       <fieldset className="permission-fields">
-        <legend>Rôles</legend>
+        <legend>Rôles (plusieurs choix possibles)</legend>
         {Object.entries(roleLabels).map(([role, label]) => (
-          <label className="check-label" key={role}>
-            <input
-              type="checkbox"
-              checked={value.roles.includes(role as Role)}
-              disabled={disabled}
-              onChange={(e) => {
-                const roles = e.target.checked
-                  ? [...value.roles, role as Role]
-                  : value.roles.filter((r) => r !== role);
-                onChange({
-                  roles,
-                  campagneIds: roles.includes("coordination")
-                    ? value.campagneIds
-                    : [],
-                });
-              }}
-            />
-            {label}
-          </label>
+          <span className="check-row" key={role}>
+            <label className="check-label">
+              <input
+                type="checkbox"
+                checked={value.roles.includes(role as Role)}
+                disabled={disabled}
+                onChange={(e) => {
+                  const roles = e.target.checked
+                    ? [...value.roles, role as Role]
+                    : value.roles.filter((r) => r !== role);
+                  onChange({
+                    roles,
+                    campagneIds: roles.includes("coordination")
+                      ? value.campagneIds
+                      : [],
+                  });
+                }}
+              />
+              {label}
+            </label>
+            <Help text={roleHelp[role as Role]} />
+          </span>
         ))}
       </fieldset>
       {value.roles.includes("coordination") && (
         <fieldset className="permission-fields">
-          <legend>Campagnes autorisées pour la coordination</legend>
+          <legend>
+            <span className="with-help">
+              Campagnes confiées à ce compte
+              <Help text="La coordination ne voit et ne gère que les dossiers et les concours des campagnes cochées." />
+            </span>
+          </legend>
           {campaigns.map((c) => (
             <label className="check-label" key={c.id}>
               <input
@@ -185,6 +207,7 @@ export function AdminAccounts() {
           Créer un compte
         </button>
       </div>
+      <DemoModeSetting />
       {error && (
         <p className="error" role="alert">
           {error}
@@ -200,8 +223,10 @@ export function AdminAccounts() {
           <h2>Nouveau compte</h2>
           <form onSubmit={create}>
             <div className="question-grid">
-              <label>
-                Nom et prénom
+              <Field
+                label="Nom et prénom"
+                help="Le nom de la personne, tel qu’il apparaîtra dans le site."
+              >
                 <input
                   name="name"
                   autoComplete="off"
@@ -210,9 +235,11 @@ export function AdminAccounts() {
                   maxLength={150}
                   disabled={busy}
                 />
-              </label>
-              <label>
-                Adresse e-mail
+              </Field>
+              <Field
+                label="Adresse e-mail"
+                help="L’adresse avec laquelle la personne se connectera."
+              >
                 <input
                   name="email"
                   type="email"
@@ -221,23 +248,21 @@ export function AdminAccounts() {
                   maxLength={254}
                   disabled={busy}
                 />
-              </label>
-              <label>
-                Mot de passe initial
+              </Field>
+              <Field
+                label="Mot de passe initial"
+                help="8 caractères minimum. Communiquez-le à la personne de façon sûre ; il n’est jamais affiché dans la liste."
+              >
                 <input
                   name="password"
                   type="password"
                   autoComplete="new-password"
                   required
-                  minLength={12}
+                  minLength={8}
                   maxLength={128}
                   disabled={busy}
                 />
-                <small>
-                  12 caractères minimum. Le mot de passe n’est jamais affiché
-                  dans la liste.
-                </small>
-              </label>
+              </Field>
             </div>
             <PermissionFields
               value={permissions}
@@ -295,17 +320,20 @@ export function AdminAccounts() {
               }
             }}
           >
-            <label className="check-label admin-active">
-              <input
-                type="checkbox"
-                checked={editing.actif}
-                disabled={busy || editing.id === actor.id}
-                onChange={(e) =>
-                  setEditing({ ...editing, actif: e.target.checked })
-                }
-              />
-              Compte actif
-            </label>
+            <span className="check-row admin-active">
+              <label className="check-label">
+                <input
+                  type="checkbox"
+                  checked={editing.actif}
+                  disabled={busy || editing.id === actor.id}
+                  onChange={(e) =>
+                    setEditing({ ...editing, actif: e.target.checked })
+                  }
+                />
+                Compte actif
+              </label>
+              <Help text="Décochez pour bloquer l’accès : la personne est déconnectée et ne peut plus se connecter. Ses données sont conservées." />
+            </span>
             <PermissionFields
               value={permissions}
               onChange={setPermissions}
@@ -313,10 +341,8 @@ export function AdminAccounts() {
               disabled={busy}
             />
             <p className="small muted">
-              Le rôle Évaluateur ouvre les évaluations affectées. Administration
-              fonctionnelle donne accès aux grilles et règles de calcul. Pour
-              organiser le concours, attribuez aussi Coordination et ses campagnes.
-              Les rôles se cumulent explicitement ; aucun accès métier n’est implicite.
+              Survolez les « ? » pour savoir ce que permet chaque rôle. Une même
+              personne peut avoir plusieurs rôles.
             </p>
             <div className="actions">
               <button

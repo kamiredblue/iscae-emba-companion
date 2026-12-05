@@ -53,3 +53,72 @@ test("unknown question codes are refused before writes", () =>
     () => validatedAnswers(questions, { role: "coordination" }),
     /absente/,
   ));
+test("repeatable groups keep filled items and enforce item fields at deposit", () => {
+  const group = [
+    {
+      id: "g",
+      code: "autres_experiences",
+      libelle: "Autres expériences",
+      type: "groupe",
+      obligatoire: false,
+      options: {
+        element: "Expérience",
+        champs: [
+          { code: "poste", libelle: "Poste", type: "texte", obligatoire: true },
+          {
+            code: "debut",
+            libelle: "Année de début",
+            type: "nombre",
+            min: 1950,
+            max: 2100,
+            obligatoire: true,
+          },
+          {
+            code: "fin",
+            libelle: "Année de fin",
+            type: "nombre",
+            min: 1950,
+            max: 2100,
+          },
+        ],
+      },
+    },
+  ];
+  // Brouillon : éléments vides ignorés, cases vides retirées.
+  assert.deepEqual(
+    validatedAnswers(group, {
+      autres_experiences: [{}, { poste: "Contrôleur", debut: 2015, fin: "" }],
+    }),
+    { autres_experiences: [{ poste: "Contrôleur", debut: 2015 }] },
+  );
+  // Brouillon partiel accepté, dépôt refusé tant qu’un champ obligatoire manque.
+  assert.deepEqual(
+    validatedAnswers(group, { autres_experiences: [{ poste: "Analyste" }] }),
+    { autres_experiences: [{ poste: "Analyste" }] },
+  );
+  assert.throws(
+    () =>
+      validatedAnswers(
+        group,
+        { autres_experiences: [{ poste: "Analyste" }] },
+        true,
+      ),
+    /Expérience 1.*Année de début/,
+  );
+  // Champ inconnu ou année hors bornes refusés.
+  assert.throws(
+    () => validatedAnswers(group, { autres_experiences: [{ salaire: "10" }] }),
+    /invalide/,
+  );
+  assert.throws(
+    () =>
+      validatedAnswers(group, {
+        autres_experiences: [{ poste: "X", debut: 1800 }],
+      }),
+    /invalide/,
+  );
+  // Rubrique facultative : un dépôt sans élément passe.
+  assert.deepEqual(validatedAnswers(group, { autres_experiences: [] }, true), {
+    autres_experiences: [],
+  });
+});

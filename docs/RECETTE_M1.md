@@ -44,6 +44,22 @@ La recette comptes vérifie la création d’un candidat par `/inscription`, l�
 
 IA-05 est exécuté directement contre les services serveur, dans le processus de recette avec `ASSISTANT_ENABLED=false`, puis contrôlé par lecture HTTP. Les autres opérations du scénario passent par les routes HTTP publiques ou authentifiées. Les tests SQL de refus ne modifient pas les définitions publiées existantes.
 
+## Recette du 2 décembre 2026 (nuit) : conversation guidée et pièces
+
+Jouée sur la base séparée `emba_qa` et un serveur de production isolé (port 3100), avec l’IA locale Ollama, par de vrais clics dans Microsoft Edge sans fenêtre (puppeteer-core). Aucune erreur de console ni d’exception de page.
+
+| Parcours | Résultat |
+| --- | --- |
+| Bandeau « 2 façons de remplir » | Visible en haut du dossier ; la façon en cours est entourée, l’autre propose « Essayer » ; « Vérifier et déposer » à côté |
+| Conversation complète d’un nouveau candidat | Questions posées une par une en langage courant (« C’est parti : quel est votre nom de famille ? », « Enchanté, Younes ! À quel numéro… », « Passons à vos études. ») ; nom, prénom, téléphone, nationalité, date (14/03/1988), diplôme, établissement, année, expérience (« 8 ans »), poste, employeur, motivation, déclaration et communications enregistrés après confirmation |
+| Déclaration « Je certifie l’exactitude des informations » | Bouton « Oui, je certifie » ou réponse « oui » : carte avec la case cochée, enregistrée après « oui » ; « non » laisse la case vide et rappelle qu’elle est obligatoire pour déposer |
+| Questions facultatives | « Passer cette question » ou « passer » : question suivante sans rien enregistrer |
+| Phrase complète pendant une autre question | « J’ai un master en finance de l’université Hassan II, obtenu en 2018 » : trois valeurs proposées par le modèle, enregistrées, puis « Revenons à ma question » |
+| Question d’information au milieu du dossier | Réponse sourcée, puis « Revenons à votre dossier » avec la question en attente |
+| Pièces | Nom, format, poids, date d’ajout, aperçu de l’image et état affichés ; fichier de 6 Mo refusé avant l’envoi avec un message clair |
+
+`test:m1` complète désormais ces contrôles par HTTP : « oui » à la déclaration affichée crée une proposition sans rien écrire avant confirmation, « non » ne propose rien, une question hors formulaire est refusée (422) et le dossier d’un autre candidat reste inaccessible (404). `npm test` : 25 tests, dont 4 pour la lecture des réponses courtes et la formulation des questions.
+
 ## Limites de la vérification
 
 Aucun navigateur pilotable n’était connecté (`apps: []`, `browsers: []`). Les pages et leurs routes ont été servies, mais la navigation par clics, le rendu visuel, les téléchargements depuis un navigateur et la recette d’accessibilité restent à contrôler manuellement selon le README. La compilation de production a réussi ; la recette HTTP ne prétend pas être un test navigateur ni un test d’un déploiement de production.

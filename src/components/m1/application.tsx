@@ -3,8 +3,26 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { statusLabels, type Application } from "@/lib/m1-types";
 import { api } from "./api";
-import { QuestionField, displayValue } from "./questions";
+import { AnswerValue, QuestionField } from "./questions";
+import { Avatar } from "./avatar";
 import { AssistantPanel } from "./assistant-panel";
+import { fileSize, PieceUpload } from "./piece-upload";
+import { Field, Help } from "../m2/common";
+
+/** Ce que contient chaque pièce, en mots simples. */
+const pieceHelp: Record<string, string> = {
+  diplome: "Une copie lisible de votre dernier diplôme.",
+  cv: "Votre CV à jour (parcours, postes, formations).",
+  cin: "Une copie recto verso de votre carte d’identité.",
+  travail: "Une attestation de votre employeur actuel.",
+  photo: "Une photo d’identité récente.",
+  synthese: "Un court texte qui résume votre expérience professionnelle.",
+  motivation: "Votre lettre de motivation.",
+  recommandations:
+    "Vos lettres de recommandation, réunies dans un seul fichier PDF.",
+  equivalence: "Uniquement si votre diplôme vient de l’étranger.",
+  langue: "Facultatif : votre résultat TOEFL ou GMAT.",
+};
 
 export function ApplicationWorkspace({
   id,
@@ -45,8 +63,16 @@ export function ApplicationWorkspace({
       });
     return () => abort.abort();
   }, [id]);
-  const dirty =
-    !!data && JSON.stringify(draft) !== JSON.stringify(data.answers);
+  // Une rubrique répétable vide équivaut à une réponse absente.
+  const comparable = (answers: Record<string, unknown>) =>
+    JSON.stringify(
+      Object.fromEntries(
+        Object.entries(answers).filter(
+          ([, v]) => v !== undefined && !(Array.isArray(v) && v.length === 0),
+        ),
+      ),
+    );
+  const dirty = !!data && comparable(draft) !== comparable(data.answers);
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -107,7 +133,7 @@ export function ApplicationWorkspace({
         method: "PATCH",
         body: JSON.stringify({ revision: data.revision, answers }),
       });
-    }, "Réponses enregistrées en base.");
+    }, "Réponses enregistrées.");
   return (
     <>
       <Link
@@ -117,17 +143,28 @@ export function ApplicationWorkspace({
         ← {coordination ? "Candidatures" : "Mon espace"}
       </Link>
       <div className="page-title">
-        <div>
-          <p className="eyebrow">
-            {data.campagne} · FORMULAIRE V{data.numero_version}
-          </p>
-          <h1>
-            {coordination ? data.candidate_name : "Mon dossier de candidature"}
-          </h1>
-          <p className="muted">
-            {data.code_candidat} · Révision {data.revision}
-            {coordination ? " · " + data.candidate_email : ""}
-          </p>
+        <div className="title-with-avatar">
+          <Avatar
+            name={data.candidate_name}
+            src={
+              data.candidate_photo
+                ? `/api/v1/candidatures/${id}/photo?v=${data.candidate_photo}`
+                : null
+            }
+            size={64}
+          />
+          <div>
+            <p className="eyebrow">{data.campagne}</p>
+            <h1>
+              {coordination
+                ? data.candidate_name
+                : "Mon dossier de candidature"}
+            </h1>
+            <p className="muted">
+              Identifiant candidat : {data.code_candidat}
+              {coordination ? " · " + data.candidate_email : ""}
+            </p>
+          </div>
         </div>
         <span className="badge">{statusLabels[data.statut]}</span>
       </div>
@@ -159,8 +196,8 @@ export function ApplicationWorkspace({
       )}
       {dirty && (
         <p className="notice">
-          Vous avez des modifications non enregistrées. Enregistrez-les avant de
-          changer de mode.
+          Vous avez des modifications non enregistrées : cliquez sur «
+          Enregistrer » en bas du formulaire.
         </p>
       )}
       {data.complements
@@ -187,10 +224,80 @@ export function ApplicationWorkspace({
           Ce dossier est en lecture seule.
         </p>
       )}
-      {!coordination && (
+      {writable && (
+        <section className="fill-ways" aria-label="Deux façons de remplir votre dossier">
+          <div className="fill-ways-head">
+            <span className="fill-ways-badge">2 façons de remplir</span>
+            <p>
+              <strong>Choisissez la façon qui vous convient.</strong> Les deux
+              remplissent le même dossier : passez de l’une à l’autre quand vous
+              voulez, rien n’est perdu.
+            </p>
+          </div>
+          <div className="fill-ways-options">
+            <Link
+              href={base}
+              className="fill-way"
+              aria-current={mode === "form" ? "page" : undefined}
+            >
+              <span className="fill-way-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="4" y="3" width="16" height="18" rx="2.5" />
+                  <path d="M8 8h8M8 12h8M8 16h5" />
+                </svg>
+              </span>
+              <span className="fill-way-text">
+                <strong>Le formulaire</strong>
+                <small>Rubrique par rubrique, à votre rythme.</small>
+              </span>
+              <em className={mode === "form" ? "here" : "go"}>
+                {mode === "form" ? "Vous êtes ici" : "Ouvrir"}
+              </em>
+            </Link>
+            <span className="fill-ways-or" aria-hidden="true">
+              ou
+            </span>
+            <Link
+              href={base + "/assistant"}
+              className="fill-way"
+              aria-current={mode === "assistant" ? "page" : undefined}
+              onClick={(e) => {
+                if (
+                  dirty &&
+                  !window.confirm("Quitter les modifications non enregistrées ?")
+                )
+                  e.preventDefault();
+              }}
+            >
+              <span className="fill-way-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M20 12a8 8 0 0 1-11.6 7.1L4 20l1-4.2A8 8 0 1 1 20 12Z" />
+                  <path d="M9 11h.01M12 11h.01M15 11h.01" />
+                </svg>
+              </span>
+              <span className="fill-way-text">
+                <strong>La conversation avec l’assistant</strong>
+                <small>Il vous pose les questions une par une.</small>
+              </span>
+              <em className={mode === "assistant" ? "here" : "go"}>
+                {mode === "assistant" ? "Vous êtes ici" : "Essayer"}
+              </em>
+            </Link>
+          </div>
+          <button
+            type="button"
+            className="fill-ways-submit"
+            aria-current={tab === "Récapitulatif" ? "step" : undefined}
+            onClick={() => setTab("Récapitulatif")}
+          >
+            Vérifier et déposer →
+          </button>
+        </section>
+      )}
+      {!coordination && !writable && (
         <nav className="mode-nav" aria-label="Mode de candidature">
           <Link href={base} aria-current={mode === "form" ? "page" : undefined}>
-            Formulaire classique
+            Remplir le formulaire
           </Link>
           <Link
             href={base + "/assistant"}
@@ -203,10 +310,10 @@ export function ApplicationWorkspace({
                 e.preventDefault();
             }}
           >
-            Assistant simulé
+            Remplir avec l’assistant
           </Link>
           <button onClick={() => setTab("Récapitulatif")}>
-            Vérifier avant dépôt
+            Vérifier et déposer
           </button>
         </nav>
       )}
@@ -229,7 +336,7 @@ export function ApplicationWorkspace({
             <div className="section-title">
               <h2>{tab}</h2>
               <span className="small muted">
-                {writable ? "* Obligatoire au dépôt" : "Consultation"}
+                {writable ? "* = obligatoire pour déposer" : "Lecture seule"}
               </span>
             </div>
             {tab === "Pièces" ? (
@@ -241,69 +348,52 @@ export function ApplicationWorkspace({
                   return (
                     <article className="piece-card" key={c.id}>
                       <div>
-                        <h3>
+                        <h3 className="with-help">
                           {c.libelle}
                           {c.obligatoire ? " *" : ""}
-                        </h3>
-                        <p className="small muted">
-                          PDF, PNG, JPEG · {Math.round(c.max_octets / 1048576)}{" "}
-                          Mo maximum · un fichier courant
-                        </p>
-                        {p ? (
-                          <p>
-                            <a
-                              className="file-link"
-                              href={`/api/v1/pieces/${p.id}/contenu`}
-                            >
-                              {p.nom_original}
-                            </a>{" "}
-                            <span className="badge">
-                              {p.etat_verification === "conforme"
-                                ? "Conforme"
-                                : p.etat_verification === "a_remplacer"
-                                  ? "À remplacer"
-                                  : "À vérifier"}
-                            </span>
-                          </p>
-                        ) : (
-                          <p className="muted">À joindre</p>
-                        )}
-                        {p?.commentaire && <p>{p.commentaire}</p>}
-                      </div>
-                      {writable && (
-                        <label className="upload-label">
-                          {p ? "Remplacer le fichier" : "Joindre un fichier"}
-                          <input
-                            type="file"
-                            aria-label={
-                              (p ? "Remplacer " : "Joindre ") + c.libelle
+                          <Help
+                            text={
+                              (pieceHelp[c.code]
+                                ? pieceHelp[c.code] + " "
+                                : "") +
+                              "Format PDF, PNG ou JPEG, " +
+                              Math.round(c.max_octets / 1048576) +
+                              " Mo maximum. Un nouveau fichier remplace le précédent."
                             }
-                            disabled={busy || dirty}
-                            accept={c.formats.join(",")}
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = "";
-                              if (!file) return;
-                              if (file.size > c.max_octets) {
-                                setError(
-                                  "Fichier trop volumineux (5 Mo maximum).",
-                                );
-                                return;
-                              }
-                              void work(async () => {
-                                const form = new FormData();
-                                form.set("revision", String(dossier.revision));
-                                form.set("categorieId", c.id);
-                                form.set("fichier", file);
-                                await api(`candidatures/${id}/pieces`, {
-                                  method: "POST",
-                                  body: form,
-                                });
-                              }, "Pièce enregistrée dans le stockage privé.");
-                            }}
                           />
-                        </label>
-                      )}
+                        </h3>
+                        {pieceHelp[c.code] && (
+                          <p className="small muted">{pieceHelp[c.code]}</p>
+                        )}
+                        {p?.commentaire && (
+                          <p className="pu-comment">{p.commentaire}</p>
+                        )}
+                      </div>
+                      <PieceUpload
+                        category={c}
+                        piece={p}
+                        writable={writable}
+                        blocked={
+                          dirty
+                            ? "Enregistrez d’abord vos réponses (bouton « Enregistrer le brouillon ») pour joindre un fichier."
+                            : busy
+                              ? "Patientez un instant…"
+                              : undefined
+                        }
+                        onUpload={async (file) => {
+                          const form = new FormData();
+                          form.set("revision", String(dossier.revision));
+                          form.set("categorieId", c.id);
+                          form.set("fichier", file);
+                          await api(`candidatures/${id}/pieces`, {
+                            method: "POST",
+                            body: form,
+                          });
+                          setError("");
+                          await load();
+                          setNotice("Pièce « " + c.libelle + " » enregistrée.");
+                        }}
+                      />
                       {coordination &&
                         p &&
                         data.statut === "en_verification" && (
@@ -324,7 +414,7 @@ export function ApplicationWorkspace({
                                 )
                               }
                             >
-                              Marquer conforme
+                              Pièce correcte ✓
                             </button>
                             <button
                               className="secondary"
@@ -344,8 +434,9 @@ export function ApplicationWorkspace({
                                 )
                               }
                             >
-                              À remplacer
+                              Pièce à remplacer
                             </button>
+                            <Help text="« Pièce correcte » : le document est lisible et conforme. « Pièce à remplacer » : le candidat verra qu’il doit envoyer un nouveau fichier." />
                           </div>
                         )}
                     </article>
@@ -355,7 +446,9 @@ export function ApplicationWorkspace({
             ) : tab === "Récapitulatif" ? (
               <>
                 <p className="muted">
-                  Ce récapitulatif présente les valeurs enregistrées en base.
+                  {writable
+                    ? "Voici vos réponses enregistrées. Vérifiez-les, puis confirmez le dépôt en bas de page."
+                    : "Voici les réponses enregistrées dans le dossier."}
                 </p>
                 <dl className="answers-list">
                   {data.questions.map((q) => (
@@ -364,7 +457,12 @@ export function ApplicationWorkspace({
                         {q.libelle}
                         {q.obligatoire ? " *" : ""}
                       </dt>
-                      <dd>{displayValue(data.answers[q.code])}</dd>
+                      <dd>
+                        <AnswerValue
+                          question={q}
+                          value={data.answers[q.code]}
+                        />
+                      </dd>
                     </div>
                   ))}
                 </dl>
@@ -375,11 +473,14 @@ export function ApplicationWorkspace({
                     .map((c) => (
                       <li key={c.id}>
                         {c.libelle} :{" "}
-                        {data.pieces.some(
-                          (p) => p.categorie_version_id === c.id,
-                        )
-                          ? "jointe"
-                          : "manquante"}
+                        {(() => {
+                          const p = data.pieces.find(
+                            (p) => p.categorie_version_id === c.id,
+                          );
+                          return p
+                            ? `jointe (${p.nom_original}, ${fileSize(Number(p.octets))})`
+                            : "manquante";
+                        })()}
                       </li>
                     ))}
                 </ul>
@@ -421,7 +522,7 @@ export function ApplicationWorkspace({
                               confirmed: true,
                             }),
                           });
-                        }, "Dépôt enregistré. Votre dossier est disponible pour la coordination.")
+                        }, "Dossier déposé ! La coordination va maintenant le vérifier.")
                       }
                     >
                       Confirmer le dépôt
@@ -455,7 +556,8 @@ export function ApplicationWorkspace({
                 {writable && (
                   <div className="save-bar">
                     <p className="small muted">
-                      Un brouillon partiel peut être enregistré.
+                      Vous pouvez enregistrer à tout moment, même si tout n’est
+                      pas encore rempli.
                     </p>
                     <button className="primary" disabled={busy || !dirty}>
                       Enregistrer le brouillon
@@ -469,7 +571,10 @@ export function ApplicationWorkspace({
       )}
       {coordination && (
         <section className="panel">
-          <h2>Instruction du dossier</h2>
+          <h2 className="with-help">
+            Décision sur le dossier
+            <Help text="Vérifiez les réponses et les pièces ci-dessus, puis enregistrez votre décision. Le candidat voit le nouveau statut dans son espace." />
+          </h2>
           {["soumis", "en_verification"].includes(data.statut) ? (
             <form
               onSubmit={(e) => {
@@ -487,64 +592,95 @@ export function ApplicationWorkspace({
                           : {}),
                       }),
                     }),
-                  "Changement de statut enregistré et historisé.",
+                  "Décision enregistrée.",
                 );
               }}
             >
+              {data.statut === "soumis" && (
+                <p className="muted">
+                  Première étape : prenez le dossier en charge pour commencer sa
+                  vérification.
+                </p>
+              )}
               <div className="question-grid">
-                <label>
-                  Nouveau statut
+                <Field
+                  label="Décision"
+                  help="Prendre en charge : vous commencez la vérification. Accepter : le dossier est recevable et pourra être inscrit au concours. Refuser : le dossier n’est pas recevable. Complément : le candidat doit ajouter ou corriger quelque chose."
+                >
                   <select
                     value={selectedStatus}
                     onChange={(e) => setStatus(e.target.value)}
                   >
                     {data.statut === "soumis" ? (
-                      <option value="en_verification">En vérification</option>
+                      <option value="en_verification">
+                        Prendre en charge le dossier
+                      </option>
                     ) : (
                       <>
-                        <option value="recevable">Recevable</option>
-                        <option value="non_recevable">Non recevable</option>
+                        <option value="recevable">
+                          Accepter le dossier (recevable)
+                        </option>
+                        <option value="non_recevable">
+                          Refuser le dossier (non recevable)
+                        </option>
                         <option value="incomplet">
-                          Demander un complément
+                          Demander un complément au candidat
                         </option>
                       </>
                     )}
                   </select>
-                </label>
-                <label>
-                  Motif / demande
+                </Field>
+                <Field
+                  label={
+                    data.statut === "soumis"
+                      ? "Message (facultatif)"
+                      : "Message"
+                  }
+                  help={
+                    status === "incomplet"
+                      ? "Écrivez ce que le candidat doit ajouter ou corriger : il verra ce message dans son dossier."
+                      : "Expliquez votre décision en quelques mots. Elle est gardée dans l’historique du dossier."
+                  }
+                >
                   <textarea
                     value={motif}
                     onChange={(e) => setMotif(e.target.value)}
                     maxLength={2000}
+                    rows={3}
                     required={data.statut !== "soumis"}
                   />
-                </label>
+                </Field>
                 {status === "incomplet" && (
-                  <label>
-                    Échéance du complément
+                  <Field
+                    label="Date limite pour le complément"
+                    help="Le candidat pourra modifier son dossier jusqu’à cette date et cette heure."
+                  >
                     <input
                       type="datetime-local"
                       value={deadline}
                       onChange={(e) => setDeadline(e.target.value)}
                       required
                     />
-                  </label>
+                  </Field>
                 )}
               </div>
               <button className="primary" disabled={busy}>
-                Enregistrer le statut
+                {data.statut === "soumis"
+                  ? "Prendre en charge"
+                  : "Enregistrer la décision"}
               </button>
               <p className="small muted">
-                La recevabilité relève de la coordination ; aucun seuil
-                automatique d’admission n’est appliqué.
+                C’est vous qui décidez : le site n’applique aucun critère
+                automatique d’admission.
               </p>
             </form>
           ) : (
             <p className="muted">
               {data.statut === "incomplet"
-                ? "En attente du complément candidat."
-                : "Décision enregistrée. Les réouvertures restent à valider avec l’ISCAE."}
+                ? "En attente du complément du candidat."
+                : data.statut === "recevable"
+                  ? "Dossier accepté : il peut maintenant être inscrit au concours (menu « Concours », étape 3)."
+                  : "Décision enregistrée. La réouverture d’un dossier après décision reste à définir avec l’ISCAE."}
             </p>
           )}
         </section>

@@ -13,13 +13,27 @@ if (
   throw new Error(
     "Recette réservée aux données fictives : DEMO_SEED_ENABLED=true hors production.",
   );
+// La recette vérifie l’assistant simulé, qui n’est utilisé qu’en mode démonstration.
+{
+  const statut = await (
+    await fetchForTest(base + "/api/v1/assistant/statut", {
+      headers: { Cookie: "iscae_demo=1" },
+    })
+  ).json();
+  if (statut.provider !== "simule")
+    throw new Error(
+      "Le mode démonstration est désactivé par l’administrateur : réactivez-le (Comptes et rôles → Mode démonstration) pour lancer la recette M1, qui vérifie l’assistant simulé.",
+    );
+}
 const pool = new Pool({
   connectionString: process.env.DATABASE_ADMIN_URL || process.env.DATABASE_URL,
 });
 const run = randomUUID().slice(0, 8);
-const password = "Emba-Essai-2026!";
+const password = "00000000";
 function browser() {
-  const cookies = new Map();
+  // Mode démonstration : l’assistant simulé, aux réponses reproductibles, est vérifié
+  // ici même si le modèle local est configuré (il se vérifie avec test:ollama).
+  const cookies = new Map([["iscae_demo", "1"]]);
   return {
     async request(
       path,
@@ -334,6 +348,54 @@ try {
   assert.equal(d.answers.degree, "Master en finance confirmé");
   log(
     "Correction avant confirmation, remplacement explicite et conflit formulaire/chatbot vérifiés.",
+  );
+  // Conversation guidée : réponse courte à la question affichée par la page.
+  session = await api(a, path + "/assistant", { method: "PUT", body: {} });
+  await api(a, "assistant/" + session.id + "/messages", {
+    method: "POST",
+    body: { revision: d.revision, message: "oui", question: "champ_hors_formulaire" },
+    expected: 422,
+  });
+  await api(b, "assistant/" + session.id + "/messages", {
+    method: "POST",
+    body: { revision: d.revision, message: "oui", question: "exactitude" },
+    expected: 404,
+  });
+  const declined = await api(a, "assistant/" + session.id + "/messages", {
+    method: "POST",
+    body: { revision: d.revision, message: "non", question: "exactitude" },
+  });
+  assert.equal(declined.declined, true);
+  assert.ok(
+    !(await api(a, path + "/assistant", { method: "PUT", body: {} })).proposals.some(
+      (p) => p.code === "exactitude",
+    ),
+  );
+  await api(a, "assistant/" + session.id + "/messages", {
+    method: "POST",
+    body: { revision: d.revision, message: "Oui, je certifie", question: "exactitude" },
+  });
+  session = await api(a, path + "/assistant", { method: "PUT", body: {} });
+  assert.equal(
+    session.proposals.find((p) => p.code === "exactitude")?.valeur,
+    true,
+  );
+  assert.equal((await api(a, path)).answers.exactitude, undefined);
+  await api(a, "assistant/" + session.id + "/confirmations", {
+    method: "POST",
+    body: {
+      revision: d.revision,
+      confirmations: session.proposals.map((p) => ({
+        id: p.id,
+        value: p.valeur,
+        replace: false,
+      })),
+    },
+  });
+  d = await api(a, path);
+  assert.equal(d.answers.exactitude, true);
+  log(
+    "Conversation guidée : « oui » à la déclaration proposé puis confirmé ; refus, question hors formulaire et autre dossier contrôlés.",
   );
   await api(a, path + "/depot", {
     method: "POST",

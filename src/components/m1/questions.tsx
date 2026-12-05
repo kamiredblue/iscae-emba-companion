@@ -1,5 +1,55 @@
 "use client";
-import type { Question } from "@/lib/m1-types";
+import type { GroupField, Question } from "@/lib/m1-types";
+import { Help } from "../m2/common";
+
+/** Explications simples, par question connue du formulaire. */
+const questionHelp: Record<string, string> = {
+  nom: "Votre nom de famille, comme sur votre pièce d’identité.",
+  prenom: "Votre prénom, comme sur votre pièce d’identité.",
+  telephone:
+    "Un numéro où la coordination peut vous joindre. Exemple : 06 12 34 56 78.",
+  adresse: "Votre adresse postale actuelle (rue, ville).",
+  nationalite: "Votre nationalité. Exemple : marocaine.",
+  cin: "Le numéro de votre carte d’identité nationale (CIN).",
+  naissance: "Votre date de naissance.",
+  degree:
+    "Le diplôme le plus élevé que vous avez obtenu. Exemple : Master en finance.",
+  school: "L’école ou l’université qui vous a délivré ce diplôme.",
+  year: "L’année où vous avez obtenu ce diplôme. Exemple : 2018.",
+  experience:
+    "Le nombre total d’années pendant lesquelles vous avez travaillé. Exemple : 7.",
+  position:
+    "L’intitulé de votre poste actuel. Exemple : Responsable financier.",
+  company: "Le nom de l’entreprise où vous travaillez aujourd’hui.",
+  motivation:
+    "Expliquez en quelques lignes pourquoi vous voulez suivre cet Executive MBA et ce que vous voulez en faire.",
+  exactitude:
+    "Obligatoire pour déposer : vous confirmez que vos réponses sont vraies.",
+  communication:
+    "Facultatif : cochez si vous voulez recevoir les actualités du programme.",
+  autres_etudes:
+    "Facultatif : ajoutez les formations, diplômes ou certificats suivis après votre dernier diplôme (même en cours). Cliquez sur « + » pour chacun.",
+  autres_experiences:
+    "Facultatif : ajoutez vos autres expériences professionnelles, par exemple vos postes précédents. Cliquez sur « + » pour chacune.",
+};
+function helpFor(q: Question) {
+  if (questionHelp[q.code]) return questionHelp[q.code];
+  if (q.type === "date") return "Choisissez la date dans le calendrier.";
+  if (q.type === "nombre")
+    return (
+      "Écrivez un nombre" +
+      (q.options.min !== undefined && q.options.max !== undefined
+        ? " entre " + q.options.min + " et " + q.options.max
+        : "") +
+      "."
+    );
+  if (q.type === "choix") return "Choisissez une réponse dans la liste.";
+  if (q.type === "groupe")
+    return "Facultatif : cliquez sur « + » pour ajouter un élément, autant de fois que nécessaire.";
+  if (q.type === "booleen") return "Cochez la case si c’est le cas.";
+  return "Écrivez votre réponse. Vous pourrez la modifier tant que le dossier n’est pas déposé.";
+}
+
 export function QuestionField({
   question: q,
   value,
@@ -13,18 +63,31 @@ export function QuestionField({
 }) {
   const id = "answer-" + q.code;
   const label = q.libelle + (q.obligatoire ? " *" : "");
+  if (q.type === "groupe" && q.options.champs?.length)
+    return (
+      <GroupAnswer
+        question={q}
+        value={value}
+        disabled={disabled}
+        onChange={onChange}
+        help={helpFor(q)}
+      />
+    );
   if (q.type === "booleen")
     return (
-      <label className="check-label" htmlFor={id}>
-        <input
-          id={id}
-          type="checkbox"
-          checked={value === true}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.checked)}
-        />
-        {label}
-      </label>
+      <div className="check-row question-check">
+        <label className="check-label" htmlFor={id}>
+          <input
+            id={id}
+            type="checkbox"
+            checked={value === true}
+            disabled={disabled}
+            onChange={(e) => onChange(e.target.checked)}
+          />
+          {label}
+        </label>
+        <Help text={helpFor(q)} />
+      </div>
     );
   const shared = {
     id,
@@ -41,8 +104,11 @@ export function QuestionField({
       ),
   };
   return (
-    <label htmlFor={id}>
-      {label}
+    <div className="m2-field">
+      <span className="field-label">
+        <label htmlFor={id}>{label}</label>
+        <Help text={helpFor(q)} />
+      </span>
       {q.type === "choix" ? (
         <select {...shared}>
           <option value="">Sélectionner</option>
@@ -82,11 +148,166 @@ export function QuestionField({
         />
       )}
       {q.type === "groupe" && (
-        <small id={id + "-hint"}>Tableau JSON de rubriques répétables.</small>
+        <small id={id + "-hint"} className="m2-muted">
+          Format technique (liste JSON). Demandez de l’aide à la coordination si
+          besoin.
+        </small>
       )}
-    </label>
+    </div>
   );
 }
+const groupItems = (value: unknown): Record<string, unknown>[] => {
+  if (typeof value === "string")
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return [];
+    }
+  return Array.isArray(value)
+    ? value.filter((v) => v && typeof v === "object")
+    : [];
+};
+const filled = (v: unknown) => v !== undefined && v !== null && v !== "";
+
+/** Rubrique répétable : un bloc par élément et un bouton « + » pour en ajouter. */
+function GroupAnswer({
+  question: q,
+  value,
+  disabled,
+  onChange,
+  help,
+}: {
+  question: Question;
+  value: unknown;
+  disabled: boolean;
+  onChange: (value: unknown) => void;
+  help: string;
+}) {
+  const items = groupItems(value);
+  const fields = q.options.champs || [];
+  const element = q.options.element || "Élément";
+  const max = q.options.maxElements ?? 30;
+  const id = "answer-" + q.code;
+  const update = (index: number, code: string, v: unknown) =>
+    onChange(
+      items.map((item, i) => (i === index ? { ...item, [code]: v } : item)),
+    );
+  const input = (f: GroupField, index: number) => {
+    const fieldId = id + "-" + index + "-" + f.code;
+    const v = items[index][f.code];
+    return (
+      <div className="m2-field" key={f.code}>
+        <span className="field-label">
+          <label htmlFor={fieldId}>
+            {f.libelle}
+            {f.obligatoire ? " *" : ""}
+          </label>
+          {f.aide && <Help text={f.aide} />}
+        </span>
+        <input
+          id={fieldId}
+          disabled={disabled}
+          type={
+            f.type === "nombre" ? "number" : f.type === "date" ? "date" : "text"
+          }
+          min={f.min}
+          max={f.max}
+          maxLength={f.type === "texte" ? 300 : undefined}
+          value={typeof v === "string" || typeof v === "number" ? v : ""}
+          onChange={(e) =>
+            update(
+              index,
+              f.code,
+              f.type === "nombre"
+                ? e.target.value === ""
+                  ? null
+                  : Number(e.target.value)
+                : e.target.value,
+            )
+          }
+        />
+      </div>
+    );
+  };
+  return (
+    <div className="group-answer" role="group" aria-labelledby={id + "-label"}>
+      <span className="field-label">
+        <span id={id + "-label"}>
+          {q.libelle + (q.obligatoire ? " *" : "")}
+        </span>
+        <Help text={help} />
+      </span>
+      {items.length === 0 && (
+        <p className="muted small">
+          {disabled ? "Aucune." : "Aucune pour l’instant."}
+        </p>
+      )}
+      {items.map((_, index) => (
+        <fieldset className="group-item" key={index}>
+          <legend>
+            {element} {index + 1}
+          </legend>
+          <div className="group-grid">{fields.map((f) => input(f, index))}</div>
+          {!disabled && (
+            <button
+              type="button"
+              className="text-button danger"
+              onClick={() => onChange(items.filter((__, i) => i !== index))}
+            >
+              Retirer {element.toLowerCase()} {index + 1}
+            </button>
+          )}
+        </fieldset>
+      ))}
+      {!disabled && (
+        <button
+          type="button"
+          className="secondary add-item"
+          disabled={items.length >= max}
+          onClick={() => onChange([...items, {}])}
+        >
+          + {q.options.ajout || "Ajouter"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Valeur lisible pour le récapitulatif, y compris les rubriques répétables. */
+export function AnswerValue({
+  question: q,
+  value,
+}: {
+  question: Question;
+  value: unknown;
+}) {
+  if (q.type !== "groupe") return <>{displayValue(value)}</>;
+  const items = groupItems(value).filter((item) =>
+    Object.values(item).some(filled),
+  );
+  if (!items.length) return <>Aucune</>;
+  const fields = q.options.champs || [];
+  return (
+    <ol className="group-recap">
+      {items.map((item, i) => (
+        <li key={i}>
+          {fields.length
+            ? fields
+                .filter((f) => filled(item[f.code]) || f.siVide)
+                .map(
+                  (f) =>
+                    f.libelle +
+                    " : " +
+                    (filled(item[f.code]) ? String(item[f.code]) : f.siVide),
+                )
+                .join(" · ")
+            : JSON.stringify(item)}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function displayValue(value: unknown) {
   return value === null || value === undefined || value === ""
     ? "Non renseigné"

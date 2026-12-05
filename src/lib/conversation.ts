@@ -1,0 +1,381 @@
+/**
+ * Conversation du mode « assistant » du dossier M1 : formulation des questions,
+ * enchaînement, et lecture déterministe des réponses courtes (oui/non, nombre,
+ * date, choix, texte court). Partagé par la page et le serveur.
+ *
+ * Une réponse lue ici reste une proposition : le candidat la confirme avant tout
+ * enregistrement, et le serveur la valide avec les règles du formulaire.
+ */
+import type { Question } from "./m1-types.ts";
+
+export type ConvQuestion = Pick<
+  Question,
+  "code" | "libelle" | "type" | "obligatoire" | "options"
+> & { rubrique?: string; ordre?: number };
+
+/** Minuscules, sans accents ni ponctuation : « D’accord ! » → « d accord ». */
+export const plain = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+const wordCount = (s: string) => (s ? s.split(" ").length : 0);
+
+const YES =
+  /^(oui|ouais|ouai|yes|yep|yeah|ok|okay|oki|okey|dac|d accord|bien sur|bien entendu|absolument|exact|exactement|tout a fait|evidemment|certainement|affirmatif|correct|c est (bon|ca|correct|exact|juste|parfait|ok|tout bon)|parfait|valide|valider|confirme|confirmer|je (le |la )?(certifie|confirme|valide|accepte|souhaite|veux|atteste|declare)|j (accepte|atteste)|vrai|carrement|volontiers|avec plaisir|enregistre|enregistrer|enregistrez|go)\b/;
+const NEGATION = /\b(non|pas|jamais|aucun|aucune|ni|refuse|no|not|nope)\b/;
+const NO =
+  /^(non|no|nope|nan|pas du tout|pas vraiment|pas interesse|jamais|negatif|faux|aucunement|sans facon|je refuse|je ne (souhaite|veux|certifie|confirme|desire) pas|je (souhaite|veux|certifie|confirme) pas)\b/;
+const SKIP =
+  /^(passe|passer|passez|on passe|suivant|suivante|question suivante|sauter|saute|skip|next|plus tard|pas maintenant|apres|je (ne )?(sais|connais) pas|je prefere (ne pas|pas) (repondre|le dire|le donner)|aucune idee|jsp|chais pas|je verrai)\b/;
+
+/** Réponse affirmative courte : « oui », « ok », « oui, je certifie »… */
+export function isYes(text: string) {
+  const t = plain(text);
+  return wordCount(t) > 0 && wordCount(t) <= 12 && YES.test(t) && !NEGATION.test(t);
+}
+/** Réponse négative courte : « non », « non merci », « je ne souhaite pas »… */
+export function isNo(text: string) {
+  const t = plain(text);
+  return wordCount(t) > 0 && wordCount(t) <= 12 && NO.test(t);
+}
+/** Le candidat veut passer la question : « passer », « plus tard », « je ne sais pas »… */
+export function isSkip(text: string) {
+  const t = plain(text);
+  return wordCount(t) > 0 && wordCount(t) <= 10 && SKIP.test(t);
+}
+/** Le message pose une question d’information plutôt que de répondre. */
+export const looksLikeQuestion = (text: string) =>
+  /\?/.test(text) ||
+  /^(quel|quelle|quels|quelles|comment|combien|pourquoi|quand|ou|est ce|puis je|dois je|faut il|y a t il|what|how|when|where|can i|do i)\b/.test(
+    plain(text),
+  );
+
+const SMALL_NUMBERS: Record<string, number> = {
+  zero: 0,
+  un: 1,
+  une: 1,
+  deux: 2,
+  trois: 3,
+  quatre: 4,
+  cinq: 5,
+  six: 6,
+  sept: 7,
+  huit: 8,
+  neuf: 9,
+  dix: 10,
+  onze: 11,
+  douze: 12,
+  treize: 13,
+  quatorze: 14,
+  quinze: 15,
+  seize: 16,
+  vingt: 20,
+  trente: 30,
+};
+const MONTHS = [
+  "jan",
+  "fev",
+  "mar",
+  "avr",
+  "mai",
+  "juin",
+  "juil",
+  "aou",
+  "sep",
+  "oct",
+  "nov",
+  "dec",
+];
+function monthOf(word: string) {
+  const w = word.toLowerCase();
+  if (w.startsWith("juin") || w === "jun" || w === "june") return 6;
+  if (w.startsWith("juil") || w === "jul" || w === "july") return 7;
+  const i = MONTHS.findIndex((m) => m.length === 3 && w.startsWith(m));
+  return i >= 0 ? i + 1 : 0;
+}
+function isoDate(y: number, m: number, d: number) {
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (
+    date.getUTCFullYear() !== y ||
+    date.getUTCMonth() !== m - 1 ||
+    date.getUTCDate() !== d
+  )
+    return null;
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+/** « 14/03/1988 », « 1988-03-14 », « 14 mars 1988 », « 1er mars 1988 ». */
+export function parseDate(text: string) {
+  const t = text
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase();
+  let m = t.match(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b/);
+  if (m) return isoDate(Number(m[1]), Number(m[2]), Number(m[3]));
+  m = t.match(/\b(\d{1,2})\s*[/.\- ]\s*(\d{1,2})\s*[/.\- ]\s*(\d{4})\b/);
+  if (m) return isoDate(Number(m[3]), Number(m[2]), Number(m[1]));
+  m = t.match(/\b(1er|\d{1,2})\s+([a-z]{3,9})\.?\s+(\d{4})\b/);
+  if (m && monthOf(m[2]))
+    return isoDate(
+      Number(m[3]),
+      monthOf(m[2]),
+      m[1] === "1er" ? 1 : Number(m[1]),
+    );
+  return null;
+}
+
+const isPhone = (q: ConvQuestion) =>
+  /telephone|portable|mobile|gsm|\btel\b/.test(plain(q.code + " " + q.libelle));
+/** Formules d’introduction retirées d’une réponse courte : « c’est … », « mon nom est … ». */
+const LEAD =
+  /^\s*(?:c['’]?\s?est|ce sera|il s['’]agit d[eu]|mon (?:nom(?: de famille)?|pr[ée]nom|num[ée]ro(?: de t[ée]l[ée]phone)?|t[ée]l[ée]phone|t[ée]l|adresse|cin|poste|employeur|dipl[ôo]me|[ée]cole|[ée]tablissement)(?:\s+(?:est|c['’]?\s?est|:))?|ma nationalit[ée](?:\s+(?:est|c['’]?\s?est|:))?|je suis(?: de nationalit[ée])?|j['’]habite(?:\s+(?:à|au|en))?|je travaille (?:chez|à|au|pour|comme|en tant que)|:)\s*/i;
+/** Après la formule, un nouveau « je … » ou « mon … » signale une phrase à analyser autrement. */
+const STATEMENT = /^(je|j|mon|ma|mes|nous|il|elle)\b/;
+
+/**
+ * Lecture d’une réponse courte à la question posée. Renvoie la valeur proposée,
+ * ou null si le message doit être analysé autrement (modèle, règles).
+ */
+export function directAnswer(
+  q: ConvQuestion,
+  message: string,
+): { value: unknown } | null {
+  const raw = message.trim();
+  if (!raw || raw.includes("?")) return null;
+  const t = plain(raw);
+  const count = wordCount(t);
+  switch (q.type) {
+    case "booleen":
+      if (isYes(raw)) return { value: true };
+      if (isNo(raw)) return { value: false };
+      return null;
+    case "nombre": {
+      if (count > 10 || /dizaine|quinzaine|vingtaine|environ|plus de|moins de|entre/.test(t))
+        return null;
+      const digits = [
+        ...new Set(
+          (raw.match(/\d+(?:[.,]\d+)?/g) ?? []).map((n) =>
+            Number(n.replace(",", ".")),
+          ),
+        ),
+      ];
+      const spelled = t
+        .split(" ")
+        .filter((w) => w in SMALL_NUMBERS)
+        .map((w) => SMALL_NUMBERS[w]);
+      let n: number | undefined;
+      if (digits.length === 1 && !spelled.length) n = digits[0];
+      else if (!digits.length && spelled.length === 1) n = spelled[0];
+      else if (!digits.length && /^(aucune?|zero|pas encore|pas d experience|debutant)/.test(t))
+        n = 0;
+      if (n === undefined) return null;
+      if (q.options.min !== undefined && n < q.options.min) return null;
+      if (q.options.max !== undefined && n > q.options.max) return null;
+      return { value: n };
+    }
+    case "date": {
+      const iso = parseDate(raw);
+      return iso ? { value: iso } : null;
+    }
+    case "choix": {
+      const options = q.options.choix ?? [];
+      const exact = options.filter((o) => plain(o) === t);
+      if (exact.length === 1) return { value: exact[0] };
+      const near = options.filter((o) => {
+        const p = plain(o);
+        return p.length >= 3 && (t.includes(p) || (t.length >= 3 && p.includes(t)));
+      });
+      return near.length === 1 ? { value: near[0] } : null;
+    }
+    case "texte": {
+      const max = q.options.maxLength ?? 2000;
+      // Rubrique de texte long déclarée (motivation…) : le message entier, à partir de quelques mots.
+      if ((q.options.maxLength ?? 0) >= 1000)
+        return count >= 3 ? { value: raw.slice(0, max) } : null;
+      if (isYes(raw) || isNo(raw) || isSkip(raw)) return null;
+      const value = raw
+        .replace(LEAD, "")
+        .replace(/[\s.!…]+$/u, "")
+        .trim();
+      const v = plain(value);
+      if (!v || STATEMENT.test(v) || wordCount(v) > 12) return null;
+      // « ingénieur chez OCP » : plusieurs rubriques à la fois, laissées à l’analyse complète.
+      if (/\bchez\b/.test(v) && wordCount(v) > 2) return null;
+      if (isPhone(q)) {
+        const digitsOnly = value.replace(/[^\d]/g, "");
+        if (digitsOnly.length < 8 || !/^[+\d\s().-]+$/.test(value)) return null;
+      }
+      return { value: value.slice(0, max) };
+    }
+    default:
+      return null;
+  }
+}
+
+/* ---------- Formulation des questions ---------- */
+
+const PHRASES: [RegExp, string][] = [
+  [/^nom( de famille)?$/, "Quel est votre nom de famille ?"],
+  [/^prenom/, "Et votre prénom ?"],
+  [/telephone|portable|gsm|mobile/, "À quel numéro de téléphone peut-on vous joindre ?"],
+  [/^adresse/, "Quelle est votre adresse postale ?"],
+  [/nationalite/, "Quelle est votre nationalité ?"],
+  [/^cin\b|carte d identite/, "Quel est le numéro de votre carte d’identité nationale (CIN) ?"],
+  [/naissance/, "Quelle est votre date de naissance ?"],
+  [/annee d obtention/, "En quelle année l’avez-vous obtenu ?"],
+  [/diplome/, "Quel est le dernier diplôme que vous avez obtenu ?"],
+  [/etablissement|ecole|universite/, "Dans quel établissement l’avez-vous obtenu ?"],
+  [/annees? d experience|experience professionnelle/, "Combien d’années d’expérience professionnelle avez-vous ?"],
+  [/^poste/, "Quel poste occupez-vous aujourd’hui ?"],
+  [/employeur|entreprise|societe/, "Et dans quelle entreprise ?"],
+  [
+    /motivation|projet professionnel/,
+    "Parlez-moi de votre projet : pourquoi l’Executive MBA, et qu’en attendez-vous pour la suite de votre carrière ?",
+  ],
+  [/^je certifie/, "Pouvez-vous certifier que les informations de votre dossier sont exactes ?"],
+  [/communication/, "Souhaitez-vous recevoir les actualités et communications du programme ?"],
+];
+
+/** La question posée au candidat, en langage courant. */
+export function naturalQuestion(q: ConvQuestion) {
+  const label = plain(q.libelle);
+  const found = PHRASES.find(([re]) => re.test(label));
+  if (found) return found[1];
+  switch (q.type) {
+    case "booleen":
+      return `Pouvez-vous me confirmer ceci : « ${q.libelle} » ?`;
+    case "date":
+      return `Quelle date dois-je indiquer pour « ${q.libelle} » ?`;
+    case "nombre":
+      return `Quel nombre dois-je indiquer pour « ${q.libelle} » ?`;
+    case "choix":
+      return `Pour « ${q.libelle} », quelle réponse vous correspond ?`;
+    default:
+      return `Que dois-je indiquer pour « ${q.libelle} » ?`;
+  }
+}
+
+/** Petite aide sous la question, quand elle évite une erreur de format. */
+export function answerHint(q: ConvQuestion) {
+  if (q.type === "date") return "Par exemple : 14/03/1988.";
+  if (q.type === "texte" && isPhone(q)) return "Par exemple : 06 12 34 56 78.";
+  if (q.type === "texte" && (q.options.maxLength ?? 0) >= 1000)
+    return "Quelques phrases suffisent. Je vous montrerai le texte avant de l’enregistrer.";
+  if (q.type === "booleen" && q.obligatoire)
+    return "Répondez « oui » pour confirmer : c’est obligatoire pour déposer le dossier.";
+  if (q.type === "choix") return "Choisissez une réponse ci-dessous ou écrivez-la.";
+  if (!q.obligatoire) return "Facultatif : vous pouvez passer cette question.";
+  return "";
+}
+
+/** Libellé du bouton « oui » adapté à la déclaration (« Oui, je certifie »). */
+export function yesLabel(q: ConvQuestion) {
+  const m = q.libelle.match(/^je (certifie|confirme|déclare|atteste|souhaite|accepte)/i);
+  return m ? "Oui, je " + m[1].toLowerCase() : "Oui";
+}
+
+const ACKS = [
+  "Impeccable !",
+  "Parfait, c’est noté.",
+  "Merci !",
+  "Très bien.",
+  "Super, c’est enregistré.",
+  "Noté !",
+  "Excellent.",
+];
+export const acknowledge = (n: number) => ACKS[n % ACKS.length];
+
+const LEADS = ["Maintenant, ", "Ensuite, ", "", "Question suivante : "];
+function withLead(phrase: string, n: number) {
+  if (/^(Et |Pour |Pouvez|Parlez)/.test(phrase)) return phrase;
+  const lead = LEADS[n % LEADS.length];
+  return lead ? lead + phrase[0].toLowerCase() + phrase.slice(1) : phrase;
+}
+
+const SECTIONS: [RegExp, string][] = [
+  [/identite/, "Commençons par votre identité."],
+  [/etude|formation/, "Passons à vos études."],
+  [/experience|parcours/, "Parlons maintenant de votre parcours professionnel."],
+  [/projet|motivation/, "On arrive à la partie la plus personnelle : votre projet."],
+  [/declaration/, "Presque fini, il ne reste que les déclarations."],
+];
+function sectionIntro(rubrique?: string) {
+  if (!rubrique) return "";
+  const r = plain(rubrique);
+  return SECTIONS.find(([re]) => re.test(r))?.[1] ?? `Passons à la rubrique « ${rubrique} ».`;
+}
+
+/**
+ * Message qui enchaîne sur la question suivante :
+ * « Impeccable ! Maintenant, **à quel numéro de téléphone peut-on vous joindre ?** »
+ */
+export function composeTurn({
+  opening = "",
+  previous,
+  next,
+  n,
+  lead,
+}: {
+  opening?: string;
+  previous?: ConvQuestion | null;
+  next: ConvQuestion;
+  n: number;
+  lead?: string;
+}) {
+  const phrase = naturalQuestion(next);
+  const section =
+    previous && previous.rubrique !== next.rubrique ? sectionIntro(next.rubrique) : "";
+  const hint = answerHint(next);
+  const parts: string[] = [];
+  if (section) {
+    parts.push([opening, section].filter(Boolean).join(" "));
+    parts.push("**" + phrase + "**");
+  } else {
+    const asked =
+      lead === undefined
+        ? withLead(phrase, n)
+        : lead && !/^(Et |Pour |Pouvez|Parlez)/.test(phrase)
+          ? lead + phrase[0].toLowerCase() + phrase.slice(1)
+          : phrase;
+    parts.push([opening, "**" + asked + "**"].filter(Boolean).join(" "));
+  }
+  if (hint) parts.push(hint);
+  return parts.join("\n\n");
+}
+
+/* ---------- Enchaînement ---------- */
+
+/** Questions que la conversation peut poser (les rubriques répétables restent au formulaire). */
+export const askable = <T extends ConvQuestion>(questions: T[]) =>
+  questions
+    .filter((q) => q.type !== "groupe")
+    .sort((a, b) => (a.ordre ?? 0) - (b.ordre ?? 0));
+
+export function isAnswered(q: ConvQuestion, v: unknown) {
+  if (v === undefined || v === null || v === "") return false;
+  if (q.type === "booleen") return q.obligatoire ? v === true : typeof v === "boolean";
+  if (Array.isArray(v)) return v.length > 0;
+  return true;
+}
+
+export function nextQuestion<T extends ConvQuestion>(
+  questions: T[],
+  answers: Record<string, unknown>,
+  skipped: Iterable<string> = [],
+) {
+  const skip = new Set(skipped);
+  return (
+    askable(questions).find((q) => !skip.has(q.code) && !isAnswered(q, answers[q.code])) ??
+    null
+  );
+}
+
+export function progressOf(questions: ConvQuestion[], answers: Record<string, unknown>) {
+  const list = askable(questions);
+  return {
+    done: list.filter((q) => isAnswered(q, answers[q.code])).length,
+    total: list.length,
+  };
+}

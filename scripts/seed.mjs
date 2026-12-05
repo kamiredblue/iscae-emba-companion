@@ -10,6 +10,168 @@ if (
   throw new Error(
     "Jeu fictif réservé aux essais : DEMO_SEED_ENABLED=true, hors production.",
   );
+/* Formulaire de la campagne fictive. Version 1 : rubriques simples. */
+const questionsV1 = [
+  ["nom", "Nom", "Identité", "texte", true, { maxLength: 100 }],
+  ["prenom", "Prénom", "Identité", "texte", true, { maxLength: 100 }],
+  ["telephone", "Téléphone", "Identité", "texte", true, { maxLength: 40 }],
+  ["adresse", "Adresse", "Identité", "texte", false, {}],
+  ["nationalite", "Nationalité", "Identité", "texte", false, {}],
+  ["cin", "CIN", "Identité", "texte", false, { maxLength: 40 }],
+  ["naissance", "Date de naissance", "Identité", "date", false, {}],
+  ["degree", "Dernier diplôme obtenu", "Études", "texte", true, {}],
+  ["school", "Établissement", "Études", "texte", true, {}],
+  [
+    "year",
+    "Année d’obtention",
+    "Études",
+    "nombre",
+    true,
+    { min: 1950, max: 2100 },
+  ],
+  [
+    "experience",
+    "Années d’expérience professionnelle",
+    "Expérience",
+    "nombre",
+    true,
+    { min: 0, max: 60 },
+  ],
+  ["position", "Poste actuel", "Expérience", "texte", false, {}],
+  ["company", "Employeur actuel", "Expérience", "texte", false, {}],
+  [
+    "motivation",
+    "Motivation et projet professionnel",
+    "Projet",
+    "texte",
+    true,
+    { maxLength: 4000 },
+  ],
+  [
+    "exactitude",
+    "Je certifie l’exactitude des informations",
+    "Déclarations",
+    "booleen",
+    true,
+    {},
+  ],
+  [
+    "communication",
+    "Je souhaite recevoir les communications du programme",
+    "Déclarations",
+    "booleen",
+    false,
+    {},
+  ],
+];
+const categories = [
+  ["diplome", "Copie du diplôme", true],
+  ["cv", "Curriculum vitæ", true],
+  ["cin", "Copie de la CIN", false],
+  ["travail", "Attestation de travail", false],
+  ["photo", "Photo d’identité", false],
+  ["synthese", "Note de synthèse", false],
+  ["motivation", "Lettre de motivation", false],
+  ["recommandations", "Recommandations (dossier PDF)", false],
+  ["equivalence", "Équivalence éventuelle", false],
+  ["langue", "TOEFL / GMAT facultatif", false],
+];
+
+/*
+ * Version 2 : ajoute deux rubriques répétables (bouton « + ») demandées pour la
+ * recette : autres formations après le dernier diplôme, autres expériences.
+ * Les dossiers déjà créés restent sur leur version (pas de migration automatique).
+ */
+const autresEtudes = [
+  "autres_etudes",
+  "Autres formations suivies après ce diplôme",
+  "Études",
+  "groupe",
+  false,
+  {
+    element: "Formation",
+    ajout: "Ajouter une formation",
+    maxElements: 10,
+    champs: [
+      {
+        code: "intitule",
+        libelle: "Formation, diplôme ou certificat",
+        type: "texte",
+        obligatoire: true,
+        aide: "Le nom de la formation. Exemple : « Certificat en gestion de projet (PMP) ».",
+      },
+      {
+        code: "etablissement",
+        libelle: "Établissement",
+        type: "texte",
+        obligatoire: true,
+        aide: "L’école, l’université ou l’organisme qui a délivré la formation.",
+      },
+      {
+        code: "annee",
+        libelle: "Année d’obtention",
+        type: "nombre",
+        min: 1950,
+        max: 2100,
+        aide: "L’année d’obtention. Si la formation est en cours, indiquez l’année de fin prévue.",
+      },
+    ],
+  },
+];
+const autresExperiences = [
+  "autres_experiences",
+  "Autres expériences professionnelles",
+  "Expérience",
+  "groupe",
+  false,
+  {
+    element: "Expérience",
+    ajout: "Ajouter une expérience",
+    maxElements: 15,
+    champs: [
+      {
+        code: "poste",
+        libelle: "Poste",
+        type: "texte",
+        obligatoire: true,
+        aide: "L’intitulé du poste occupé. Exemple : « Contrôleur de gestion ».",
+      },
+      {
+        code: "employeur",
+        libelle: "Employeur",
+        type: "texte",
+        obligatoire: true,
+        aide: "Le nom de l’entreprise ou de l’organisation.",
+      },
+      {
+        code: "debut",
+        libelle: "Année de début",
+        type: "nombre",
+        min: 1950,
+        max: 2100,
+        obligatoire: true,
+        aide: "L’année où vous avez commencé à ce poste.",
+      },
+      {
+        code: "fin",
+        libelle: "Année de fin",
+        type: "nombre",
+        min: 1950,
+        max: 2100,
+        siVide: "en poste",
+        aide: "L’année où vous avez quitté ce poste. Laissez vide si vous l’occupez encore.",
+      },
+    ],
+  },
+];
+const questionsV2 = questionsV1.flatMap((q) =>
+  q[0] === "year"
+    ? [q, autresEtudes]
+    : q[0] === "company"
+      ? [q, autresExperiences]
+      : [q],
+);
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_ADMIN_URL || process.env.DATABASE_URL,
 });
@@ -22,13 +184,17 @@ try {
     ["youssef@example.test", "Youssef Benali", "candidat"],
     ["coordination@example.test", "Nora · Coordination EMBA", "coordination"],
     ["admin@example.test", "Administrateur ISCAE", "admin_technique"],
-    ["fonctionnel@example.test", "Lina · Administration fonctionnelle", "admin_fonctionnel"],
+    [
+      "fonctionnel@example.test",
+      "Lina · Administration fonctionnelle",
+      "admin_fonctionnel",
+    ],
     ["evaluateur@example.test", "Hicham · Évaluateur fictif", "evaluateur"],
     ["evaluateur2@example.test", "Sara · Évaluatrice fictive", "evaluateur"],
     ["concours@example.test", "Amal Fictive · Recette concours", "candidat"],
   ];
   const ids = {};
-  const passwordHash = await hashPassword("Emba-Essai-2026!");
+  const passwordHash = await hashPassword("00000000");
   for (const [email, name, role] of accounts) {
     let user = (await c.query('SELECT id FROM "user" WHERE email=$1', [email]))
       .rows[0];
@@ -53,7 +219,8 @@ try {
       );
       if (!existingAdmin.rows[0])
         throw new Error(
-          "Une adresse de recette existe sans le rôle attendu. Aucun privilège n’a été accordé automatiquement : " + email,
+          "Une adresse de recette existe sans le rôle attendu. Aucun privilège n’a été accordé automatiquement : " +
+            email,
         );
     }
     ids[email] = user.id;
@@ -96,76 +263,11 @@ try {
         [campaign.id, ids["coordination@example.test"]],
       )
     ).rows[0];
-    const questions = [
-      ["nom", "Nom", "Identité", "texte", true, { maxLength: 100 }],
-      ["prenom", "Prénom", "Identité", "texte", true, { maxLength: 100 }],
-      ["telephone", "Téléphone", "Identité", "texte", true, { maxLength: 40 }],
-      ["adresse", "Adresse", "Identité", "texte", false, {}],
-      ["nationalite", "Nationalité", "Identité", "texte", false, {}],
-      ["cin", "CIN", "Identité", "texte", false, { maxLength: 40 }],
-      ["naissance", "Date de naissance", "Identité", "date", false, {}],
-      ["degree", "Dernier diplôme obtenu", "Études", "texte", true, {}],
-      ["school", "Établissement", "Études", "texte", true, {}],
-      [
-        "year",
-        "Année d’obtention",
-        "Études",
-        "nombre",
-        true,
-        { min: 1950, max: 2100 },
-      ],
-      [
-        "experience",
-        "Années d’expérience professionnelle",
-        "Expérience",
-        "nombre",
-        true,
-        { min: 0, max: 60 },
-      ],
-      ["position", "Poste actuel", "Expérience", "texte", false, {}],
-      ["company", "Employeur actuel", "Expérience", "texte", false, {}],
-      [
-        "motivation",
-        "Motivation et projet professionnel",
-        "Projet",
-        "texte",
-        true,
-        { maxLength: 4000 },
-      ],
-      [
-        "exactitude",
-        "Je certifie l’exactitude des informations",
-        "Déclarations",
-        "booleen",
-        true,
-        {},
-      ],
-      [
-        "communication",
-        "Je souhaite recevoir les communications du programme",
-        "Déclarations",
-        "booleen",
-        false,
-        {},
-      ],
-    ];
-    for (const [ordre, q] of questions.entries())
+    for (const [ordre, q] of questionsV1.entries())
       await c.query(
         "INSERT INTO question_version(formulaire_version_id,code,libelle,rubrique,type,obligatoire,options,ordre) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)",
         [form.id, ...q.slice(0, 5), JSON.stringify(q[5]), ordre],
       );
-    const categories = [
-      ["diplome", "Copie du diplôme", true],
-      ["cv", "Curriculum vitæ", true],
-      ["cin", "Copie de la CIN", false],
-      ["travail", "Attestation de travail", false],
-      ["photo", "Photo d’identité", false],
-      ["synthese", "Note de synthèse", false],
-      ["motivation", "Lettre de motivation", false],
-      ["recommandations", "Recommandations (dossier PDF)", false],
-      ["equivalence", "Équivalence éventuelle", false],
-      ["langue", "TOEFL / GMAT facultatif", false],
-    ];
     for (const q of categories)
       await c.query(
         "INSERT INTO categorie_piece_version(formulaire_version_id,code,libelle,obligatoire,formats,max_octets) VALUES($1,$2,$3,$4,$5,5242880)",
@@ -179,19 +281,71 @@ try {
   const sources = [
     [
       "demo:pieces",
-      "CV et copie du diplôme sont obligatoires dans cette campagne fictive. Les autres catégories sont facultatives pour les essais. Formats : PDF, PNG, JPEG, 5 Mo maximum par fichier. Cette configuration ne vaut pas validation des exigences officielles ISCAE.",
+      "CV et copie du diplôme sont obligatoires dans cette campagne fictive. Les autres catégories sont facultatives pour les essais. Formats : PDF, PNG, JPEG, 5 Mo maximum par fichier.",
+    ],
+    [
+      "demo:recevabilite",
+      "La complétude du dossier (rubriques et pièces fournies) et sa recevabilité sont deux contrôles distincts. La coordination décide de la recevabilité selon les règles officielles de l’ISCAE. Seuls les dossiers déclarés recevables peuvent être convoqués au concours.",
     ],
     [
       "demo:parcours",
-      "Connectez-vous, créez votre brouillon, renseignez les rubriques et joignez les pièces. Relisez le récapitulatif et confirmez le dépôt. La coordination instruit ensuite le dossier. Le formulaire et le chatbot simulé utilisent le même dossier.",
+      "Connectez-vous, créez votre brouillon, renseignez les rubriques et joignez les pièces. Relisez le récapitulatif et confirmez le dépôt. La coordination instruit ensuite le dossier. Le formulaire et l’assistant de candidature complètent le même dossier.",
     ],
   ];
+  // Référentiel fictif : le caractère non officiel figure dans le titre, pas dans le texte,
+  // pour que l’assistant puisse s’appuyer sur le contenu. Version 2 mise à jour par le seed.
   for (const [reference, contenu] of sources)
     await c.query(
-      "INSERT INTO source_assistant(campagne_id,titre,reference,version,contenu,approuve,publie_le) VALUES($1,'Référentiel fictif de recette · non officiel',$2,'essai-1',$3,true,now()) ON CONFLICT(campagne_id,reference) DO NOTHING",
+      "INSERT INTO source_assistant(campagne_id,titre,reference,version,contenu,approuve,publie_le) VALUES($1,'Référentiel fictif de recette · non officiel',$2,'essai-2',$3,true,now()) ON CONFLICT(campagne_id,reference) DO UPDATE SET contenu=EXCLUDED.contenu,version=EXCLUDED.version WHERE source_assistant.version<>EXCLUDED.version OR source_assistant.contenu<>EXCLUDED.contenu",
       [campaign.id, reference, contenu],
     );
   await seedM2(c, ids, campaign, form);
+  // Version courante du formulaire : celle des nouveaux dossiers.
+  const published = (
+    await c.query(
+      "SELECT id FROM formulaire_version WHERE campagne_id=$1 AND etat='publie'",
+      [campaign.id],
+    )
+  ).rows[0];
+  const upToDate =
+    published &&
+    (
+      await c.query(
+        "SELECT 1 FROM question_version WHERE formulaire_version_id=$1 AND code='autres_experiences'",
+        [published.id],
+      )
+    ).rows[0];
+  if (!upToDate) {
+    const next = (
+      await c.query(
+        "INSERT INTO formulaire_version(campagne_id,numero,etat,auteur_id) SELECT $1,COALESCE(max(numero),0)+1,'brouillon',$2 FROM formulaire_version WHERE campagne_id=$1 RETURNING id,numero",
+        [campaign.id, ids["coordination@example.test"]],
+      )
+    ).rows[0];
+    for (const [ordre, q] of questionsV2.entries())
+      await c.query(
+        "INSERT INTO question_version(formulaire_version_id,code,libelle,rubrique,type,obligatoire,options,ordre) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)",
+        [next.id, ...q.slice(0, 5), JSON.stringify(q[5]), ordre],
+      );
+    for (const q of categories)
+      await c.query(
+        "INSERT INTO categorie_piece_version(formulaire_version_id,code,libelle,obligatoire,formats,max_octets) VALUES($1,$2,$3,$4,$5,5242880)",
+        [next.id, ...q, ["application/pdf", "image/png", "image/jpeg"]],
+      );
+    if (published)
+      await c.query("UPDATE formulaire_version SET etat='retire' WHERE id=$1", [
+        published.id,
+      ]);
+    await c.query(
+      "UPDATE formulaire_version SET etat='publie',publie_le=now() WHERE id=$1",
+      [next.id],
+    );
+    console.log(
+      "Formulaire v" +
+        next.numero +
+        " publié (rubriques répétables). Les dossiers existants gardent leur version.",
+    );
+  }
   await c.query("COMMIT");
   console.log("Jeu fictif chargé sans effacer les dossiers existants.");
   console.log(
@@ -200,8 +354,10 @@ try {
   console.log(
     "Administration : admin@example.test (gestion des comptes et habilitations)",
   );
-  console.log("Mot de passe fictif commun : Emba-Essai-2026!");
-  console.log("M2 : fonctionnel@example.test, evaluateur@example.test, evaluateur2@example.test, concours@example.test (dossier recevable fictif)");
+  console.log("Mot de passe fictif commun : 00000000");
+  console.log(
+    "M2 : fonctionnel@example.test, evaluateur@example.test, evaluateur2@example.test, concours@example.test (dossier recevable fictif)",
+  );
 } catch (e) {
   await c.query("ROLLBACK");
   throw e;

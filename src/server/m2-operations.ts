@@ -2,6 +2,12 @@ import type { Actor } from "./auth.ts";
 import { query, transaction } from "./db.ts";
 import { ensure } from "./errors.ts";
 import { assignmentFor, role, traceM2 } from "./m2-access.ts";
+import {
+  ACCUEIL_MINUTES,
+  consignes,
+  convocationReference,
+  documentsAPresenter,
+} from "./convocation-content.ts";
 
 export async function generateConvocation(actor: Actor, assignmentId: string) {
   return transaction(async (c) => {
@@ -15,7 +21,7 @@ export async function generateConvocation(actor: Actor, assignmentId: string) {
       template,
       422,
       "MODELE_MANQUANT",
-      "Aucun modèle de convocation publié.",
+      "Aucun modèle de convocation n’est disponible. Contactez l’administrateur.",
     );
     const existing = (
       await c.query(
@@ -44,6 +50,11 @@ export async function generateConvocation(actor: Actor, assignmentId: string) {
       objet: template.objet,
       corps: template.corps,
       modele_version: template.version,
+      // Figés avec la convocation : un texte modifié plus tard ne change pas un document émis.
+      reference: convocationReference(info.candidat_code, info.debut, numero),
+      accueil_minutes: ACCUEIL_MINUTES,
+      documents: documentsAPresenter,
+      consignes: consignes(info.type),
     };
     const row = (
       await c.query(
@@ -150,7 +161,7 @@ export async function savePresence(
         motif.trim(),
         422,
         "MOTIF_REQUIS",
-        "Indiquez le motif de correction de la présence.",
+        "Indiquez pourquoi vous corrigez la présence.",
       );
     const row = (
       await c.query(

@@ -4,11 +4,14 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { useActor } from "./shell";
 import { statusLabels } from "@/lib/m1-types";
+import { Field } from "../m2/common";
+import { Avatar } from "./avatar";
 type Row = {
   id: string;
   candidate_name: string;
   code_candidat: string;
   candidate_email: string;
+  candidate_photo: string | null;
   statut: string;
   campagne: string;
   depose_le: string;
@@ -59,7 +62,8 @@ export function CoordinationList() {
         <div>
           <h1>Candidatures</h1>
           <p className="muted">
-            Dossiers déposés des campagnes qui vous sont attribuées.
+            Les dossiers déposés par les candidats. Ouvrez un dossier pour le
+            vérifier puis enregistrer votre décision.
           </p>
         </div>
       </div>
@@ -72,8 +76,10 @@ export function CoordinationList() {
             setFilter({ status, search });
           }}
         >
-          <label>
-            Rechercher un candidat
+          <Field
+            label="Rechercher un candidat"
+            help="Tapez un nom ou un identifiant candidat (EMBA-…), puis cliquez sur « Rechercher »."
+          >
             <input
               type="search"
               placeholder="Nom ou identifiant candidat"
@@ -81,9 +87,11 @@ export function CoordinationList() {
               onChange={(e) => setSearch(e.target.value)}
               maxLength={100}
             />
-          </label>
-          <label>
-            Statut
+          </Field>
+          <Field
+            label="Statut"
+            help="Déposé : à prendre en charge. En vérification : vous l’examinez. Complément demandé : en attente du candidat. Recevable / Non recevable : décision prise."
+          >
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">Tous les statuts</option>
               {Object.entries(statusLabels)
@@ -94,9 +102,9 @@ export function CoordinationList() {
                   </option>
                 ))}
             </select>
-          </label>
+          </Field>
           <button className="primary" disabled={loading}>
-            Appliquer les filtres
+            Rechercher
           </button>
         </form>
         {error && (
@@ -125,8 +133,21 @@ export function CoordinationList() {
                 {rows.map((r) => (
                   <tr key={r.id}>
                     <td>
-                      <strong>{r.candidate_name}</strong>
-                      <small>{r.code_candidat}</small>
+                      <span className="person-cell">
+                        <Avatar
+                          name={r.candidate_name}
+                          src={
+                            r.candidate_photo
+                              ? `/api/v1/candidatures/${r.id}/photo?v=${r.candidate_photo}`
+                              : null
+                          }
+                          size={36}
+                        />
+                        <span>
+                          <strong>{r.candidate_name}</strong>
+                          <small>{r.code_candidat}</small>
+                        </span>
+                      </span>
                     </td>
                     <td>{r.campagne}</td>
                     <td>

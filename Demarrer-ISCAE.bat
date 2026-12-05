@@ -2,6 +2,8 @@
 setlocal
 title ISCAE EMBA Companion
 cd /d "%~dp0"
+REM Demarre tout : PostgreSQL, Ollama et son modele (assistant IA local), puis le site.
+echo Demarrage d'ISCAE EMBA Companion : base de donnees, assistant IA et site...
 
 where node >nul 2>nul
 if not errorlevel 1 (

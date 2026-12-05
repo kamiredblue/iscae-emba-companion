@@ -1,19 +1,33 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ChatWindow, chatId, type ChatItem } from "@/components/chat/chat";
 import { api } from "./api";
 type Campaign = { id: string; libelle: string };
 type Reply = {
   answer: string;
   sources: { title: string; reference: string; version: string }[];
 };
+const SUGGESTIONS = [
+  "Quelles pièces dois-je fournir ?",
+  "Quelles sont les conditions d’accès ?",
+  "Comment se passe la sélection ?",
+  "Quels sont les frais de scolarité ?",
+];
 export function PublicAssistant() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [campaign, setCampaign] = useState("");
   const [message, setMessage] = useState("");
-  const [reply, setReply] = useState<Reply | null>(null);
-  const [error, setError] = useState("");
+  const [items, setItems] = useState<ChatItem[]>([]);
   const [busy, setBusy] = useState(false);
+  const [provider, setProvider] = useState<"simule" | "ollama" | null>(null);
+  const push = (item: Omit<ChatItem, "id">) =>
+    setItems((current) => [...current, { id: chatId(), ...item }]);
+  useEffect(() => {
+    api<{ provider: "simule" | "ollama" }>("assistant/statut")
+      .then((s) => setProvider(s.provider))
+      .catch(() => setProvider("simule"));
+  }, []);
   useEffect(() => {
     const abort = new AbortController();
     api<{ items: Campaign[] }>("campagnes/ouvertes", { signal: abort.signal })
@@ -22,89 +36,93 @@ export function PublicAssistant() {
         setCampaign(r.items[0]?.id || "");
       })
       .catch((e) => {
-        if (!abort.signal.aborted) setError(e.message);
+        if (!abort.signal.aborted)
+          push({ role: "assistant", tone: "error", text: e.message });
       });
     return () => abort.abort();
   }, []);
+  async function send(text = message) {
+    const clean = text.trim();
+    if (!clean || !campaign) return;
+    push({ role: "user", text: clean });
+    setMessage("");
+    setBusy(true);
+    try {
+      const r = await api<Reply>("assistant/questions", {
+        method: "POST",
+        body: JSON.stringify({ campagneId: campaign, message: clean }),
+      });
+      push({ role: "assistant", text: r.answer, sources: r.sources });
+    } catch (e) {
+      push({ role: "assistant", tone: "error", text: (e as Error).message });
+    } finally {
+      setBusy(false);
+    }
+  }
+  const ollama = provider === "ollama";
   return (
-    <section className="panel public-assistant">
-      <p className="eyebrow">UNE QUESTION AVANT DE CANDIDATER ?</p>
-      <h2>Assistant simulé</h2>
-      <p className="muted">
-        Réponses issues du référentiel fictif publié pour les essais. Aucun
-        fournisseur IA connecté.
-      </p>
-      <form
-        onSubmit={async (e) => {
-          e.preventDefault();
-          setBusy(true);
-          setError("");
-          try {
-            setReply(
-              await api<Reply>("assistant/questions", {
-                method: "POST",
-                body: JSON.stringify({ campagneId: campaign, message }),
-              }),
-            );
-            setMessage("");
-          } catch (e) {
-            setError((e as Error).message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <label>
-          Campagne
-          <select
-            value={campaign}
-            onChange={(e) => setCampaign(e.target.value)}
-            required
-          >
-            <option value="" disabled>
-              Sélectionner une campagne
-            </option>
-            {campaigns.map((c) => (
-              <option value={c.id} key={c.id}>
-                {c.libelle}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Votre question
-          <textarea
-            value={message}
-            onChange={(e) => setMessage(e.target.value)}
-            placeholder="Quelles pièces dois-je joindre ?"
-            maxLength={4000}
-            required
-            rows={2}
-          />
-        </label>
-        <button className="primary" disabled={busy || !campaign}>
-          Poser la question
-        </button>
-      </form>
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
-      {reply && (
-        <div className="chat-bubble" aria-live="polite">
-          <p>{reply.answer}</p>
-          {reply.sources.map((s) => (
-            <p className="small muted" key={s.reference}>
-              Source : {s.title} · {s.reference} · {s.version}
-            </p>
-          ))}
-        </div>
-      )}
-      <p className="small muted">
-        Pour renseigner votre dossier avec l’assistant,{" "}
-        <Link href="/espace">connectez-vous à votre espace</Link>.
-      </p>
-    </section>
+    <ChatWindow
+      title="Une question sur la candidature ?"
+      status={
+        ollama
+          ? "IA locale · répond avec les documents officiels de la campagne"
+          : "Mode démonstration · réponses simulées"
+      }
+      statusTone={ollama ? "live" : "demo"}
+      items={items}
+      busy={busy}
+      busyHint={
+        ollama ? "Le premier message peut prendre jusqu’à une minute." : undefined
+      }
+      empty={{
+        title: "Bonjour, comment puis-je vous aider ?",
+        text: "Je réponds à partir des documents publiés pour la campagne, en citant mes sources. Si je ne sais pas, je vous oriente vers la coordination.",
+      }}
+      suggestions={items.length ? undefined : SUGGESTIONS}
+      onSuggestion={(s) => void send(s)}
+      value={message}
+      onChange={setMessage}
+      onSend={() => void send()}
+      disabled={!campaign}
+      placeholder={
+        campaign
+          ? "Posez votre question…"
+          : "Aucune campagne ouverte pour le moment."
+      }
+      actions={
+        <>
+          {campaigns.length > 1 && (
+            <select
+              aria-label="Campagne"
+              value={campaign}
+              onChange={(e) => setCampaign(e.target.value)}
+            >
+              {campaigns.map((c) => (
+                <option value={c.id} key={c.id}>
+                  {c.libelle}
+                </option>
+              ))}
+            </select>
+          )}
+          {!!items.length && (
+            <button
+              type="button"
+              className="cw-ghost"
+              disabled={busy}
+              onClick={() => setItems([])}
+            >
+              Nouvelle discussion
+            </button>
+          )}
+        </>
+      }
+      footer={
+        <>
+          Pour remplir votre dossier avec l’assistant,{" "}
+          <Link href="/espace">connectez-vous à votre espace</Link>. Les échanges
+          ne sont pas conservés.
+        </>
+      }
+    />
   );
 }
