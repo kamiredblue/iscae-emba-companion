@@ -120,7 +120,9 @@ export function PublicAssistant() {
         <>
           Pour remplir votre dossier avec l’assistant,{" "}
           <Link href="/espace">connectez-vous à votre espace</Link>. Les échanges
-          ne sont pas conservés.
+          ne sont pas conservés ; n’écrivez pas ici de données personnelles
+          (numéro de pièce d’identité, adresse…). Vos données sont protégées
+          conformément à la loi n° 09-08.
         </>
       }
     />

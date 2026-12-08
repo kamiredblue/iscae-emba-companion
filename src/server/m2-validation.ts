@@ -170,12 +170,8 @@ export function validateNotes(
         "NOTES_INCOMPLETES",
         "Note manquante : " + criterion.libelle,
       );
-      ensure(
-        !criterion.commentaire_requis || note.commentaire.trim(),
-        422,
-        "COMMENTAIRE_REQUIS",
-        "Commentaire obligatoire : " + criterion.libelle,
-      );
+      // « Commentaire conseillé » (commentaire_requis) n’empêche plus la validation :
+      // tous les commentaires sont facultatifs.
     }
 }
 export function weightedGrade(

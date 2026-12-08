@@ -150,7 +150,8 @@ export async function readSession(actor: Actor, id: string) {
     ).rows;
     const candidats = (
       await c.query(
-        "SELECT d.id,ca.code_candidat AS code,u.name FROM candidature d JOIN candidat ca ON ca.id=d.candidat_id JOIN \"user\" u ON u.id=ca.compte_id WHERE d.campagne_id=$1 AND d.statut='recevable' ORDER BY u.name LIMIT 2000",
+        // Quelques réponses du dossier pour regrouper les candidats à l’étape 3.
+        "SELECT d.id,ca.code_candidat AS code,u.name,(SELECT json_object_agg(q.code,r.valeur) FROM reponse r JOIN question_version q ON q.id=r.question_version_id WHERE r.candidature_id=d.id AND q.code IN ('experience','degree','school','position','company')) AS profil FROM candidature d JOIN candidat ca ON ca.id=d.candidat_id JOIN \"user\" u ON u.id=ca.compte_id WHERE d.campagne_id=$1 AND d.statut='recevable' ORDER BY u.name LIMIT 2000",
         [s.campagne_id],
       )
     ).rows;

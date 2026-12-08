@@ -100,7 +100,7 @@ function Results({
       {shown.map((c) => (
         <article key={c.id} className="sa-card">
           <header>
-            <Link href={`/candidatures/${c.id}`}>{c.nom}</Link>
+            <Link href={`/coordination/${c.id}`}>{c.nom}</Link>
             <span className={`sa-status s-${c.statut}`}>{c.statutLibelle}</span>
           </header>
           <p className="sa-meta">
@@ -120,7 +120,7 @@ function Results({
           )}
           <footer>
             <span>{c.code}</span>
-            <Link href={`/candidatures/${c.id}`}>Ouvrir le dossier →</Link>
+            <Link href={`/coordination/${c.id}`}>Ouvrir le dossier →</Link>
           </footer>
         </article>
       ))}

@@ -9,6 +9,21 @@ export type GroupField = {
   aide?: string;
   /** Texte affiché au récapitulatif quand le champ est vide (ex. « en poste »). */
   siVide?: string;
+  /** Année maximale relative à l’année en cours (0 = cette année). */
+  anneeMax?: number;
+  /** Code d’un autre champ de l’élément qui ne peut pas être après celui-ci (début → fin). */
+  apres?: string;
+  /** Écart minimal en années avec la date de naissance (voir Question.options). */
+  coherenceNaissance?: CoherenceNaissance;
+};
+/**
+ * Cohérence avec la date de naissance : `annee` → la valeur (une année) est au moins
+ * l’année de naissance + `ecart` ; `duree` → la valeur (des années) est au plus l’âge − `ecart`.
+ */
+export type CoherenceNaissance = {
+  question: string;
+  ecart: number;
+  sens: "annee" | "duree";
 };
 export type Question = {
   id: string;
@@ -27,6 +42,24 @@ export type Question = {
     element?: string;
     ajout?: string;
     maxElements?: number;
+    /** Longueur minimale d’un texte, vérifiée au dépôt (le brouillon reste libre). */
+    minLength?: number;
+    /**
+     * « identifiant » : majuscules, sans espaces ni tirets (numéro de pièce d’identité) ;
+     * « telephone » : 8 à 15 chiffres ; « nom » : lettres, espaces, tirets et apostrophes.
+     */
+    format?: "identifiant" | "telephone" | "nom";
+    /** Bornes d’une date : AAAA-MM-JJ ou relative (« aujourdhui », « aujourdhui-18a »). */
+    dates?: { min?: string; max?: string; messageMin?: string; messageMax?: string };
+    /** Année maximale relative à l’année en cours (0 = cette année). */
+    anneeMax?: number;
+    coherenceNaissance?: CoherenceNaissance;
+    /** Clé unique par campagne : `type` est le code de la question qui donne le type de pièce. */
+    cleUnique?: { type: string };
+    /** Libellé qui dépend d’une autre réponse : « Numéro de passeport » si la pièce est un passeport. */
+    libelleSelon?: { question: string; valeurs: Record<string, string> };
+    /** Avertissement affiché quand la réponse (nombre) est inférieure à `valeur`. */
+    alerteMin?: { valeur: number; message: string };
   };
   ordre: number;
 };
@@ -101,6 +134,10 @@ export type AssistantState = {
   enabled: boolean;
   /** « simule » : réponses programmées ; « ollama » : modèle d’IA local. */
   provider?: "simule" | "ollama";
+  /** Le candidat a accepté l’information sur la protection de ses données. */
+  consent?: boolean;
+  /** Le modèle tourne sur le serveur de l’application (aucune donnée ne sort). */
+  local?: boolean;
 };
 export const statusLabels: Record<string, string> = {
   brouillon: "Brouillon",

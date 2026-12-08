@@ -84,6 +84,12 @@ const pdf = Buffer.from(
   "%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
 );
 let applicationId;
+// Numéro de pièce propre à chaque recette (la clé est unique par campagne).
+const identityNumber = "RC" + run.toUpperCase();
+// Pièce valable trois ans de plus et motivation assez longue pour le dépôt (formulaire v4).
+const validUntil = new Date().getFullYear() + 3 + "-06-30";
+const MOTIVATION =
+  "Je souhaite suivre l’Executive MBA pour structurer mon expérience de manager et préparer une prise de poste de direction financière.";
 try {
   for (const [client, suffix] of [
     [a, "a"],
@@ -152,6 +158,25 @@ try {
   d = await api(a, path);
   assert.equal(d.answers.prenom, "Salma recette");
   let session = await api(a, path + "/assistant", { method: "PUT", body: {} });
+  // Information sur la protection des données : rien n’est traité avant l’accord.
+  assert.equal(session.consent, false);
+  await api(a, "assistant/" + session.id + "/messages", {
+    method: "POST",
+    body: { revision: d.revision, message: "Quelles pièces dois-je joindre ?" },
+    expected: 409,
+  });
+  await api(b, "assistant/" + session.id + "/consentement", {
+    method: "POST",
+    body: { accepte: true },
+    expected: 404,
+  });
+  await api(a, "assistant/" + session.id + "/consentement", {
+    method: "POST",
+    body: { accepte: true },
+  });
+  session = await api(a, path + "/assistant", { method: "PUT", body: {} });
+  assert.equal(session.consent, true);
+  log("Assistant : aucun échange avant l’accord du candidat sur la protection des données.");
   const pending = session.question;
   const faq = await api(a, "assistant/" + session.id + "/messages", {
     method: "POST",
@@ -410,12 +435,81 @@ try {
       answers: {
         nom: "El Amrani",
         experience: 8,
-        motivation: "Projet professionnel fictif de recette.",
+        type_piece_identite: "CIN",
+        numero_piece_identite: identityNumber,
+        validite_piece_identite: validUntil,
+        motivation: "Trop court.",
         exactitude: true,
       },
     },
   });
   d = await api(a, path);
+  assert.equal(d.answers.numero_piece_identite, identityNumber);
+  // Contrôles de saisie (formulaire v4) : chaque valeur impossible est refusée avec son explication.
+  for (const [answers, code, pattern] of [
+    [{ telephone: "pas de téléphone" }, "REPONSE_INVALIDE", /chiffres/],
+    [{ telephone: "06 12" }, "REPONSE_INVALIDE", /entre 8 et 15 chiffres/],
+    [{ nom: "Amrani 2" }, "REPONSE_INVALIDE", /lettres/],
+    [{ naissance: "2031-01-01" }, "REPONSE_INVALIDE", /moins de 18 ans/],
+    [{ naissance: "1900-01-01" }, "REPONSE_INVALIDE", /plus de 80 ans/],
+    [{ validite_piece_identite: "2019-01-01" }, "REPONSE_INVALIDE", /expirée/],
+    [{ validite_piece_identite: "2095-01-01" }, "REPONSE_INVALIDE", /20 ans/],
+    [{ year: 2095 }, "REPONSE_INVALIDE", /futur/],
+    [{ naissance: "1990-04-02", year: 1999 }, "REPONSE_INCOHERENTE", /date de naissance/],
+    [{ naissance: "1990-04-02", experience: 40 }, "REPONSE_INCOHERENTE", /date de naissance/],
+    [
+      { autres_experiences: [{ poste: "Analyste", employeur: "Atlas", debut: 2020, fin: 2018 }] },
+      "REPONSE_INVALIDE",
+      /avant « Année de début »/,
+    ],
+    [
+      { autres_experiences: [{ poste: "Analyste", employeur: "Atlas", debut: 2031 }] },
+      "REPONSE_INVALIDE",
+      /futur/,
+    ],
+  ]) {
+    const refused = await api(a, path, {
+      method: "PATCH",
+      body: { revision: d.revision, answers },
+      expected: 422,
+    });
+    assert.equal(refused.code, code, JSON.stringify(answers));
+    assert.match(refused.message, pattern, JSON.stringify(answers));
+  }
+  // Une date de naissance enregistrée rend incohérente une année de diplôme saisie ensuite.
+  await api(a, path, {
+    method: "PATCH",
+    body: { revision: d.revision, answers: { naissance: "1990-04-02", telephone: "06 12  34 56 78" } },
+  });
+  d = await api(a, path);
+  assert.equal(d.answers.telephone, "06 12 34 56 78");
+  const late = await api(a, path, {
+    method: "PATCH",
+    body: { revision: d.revision, answers: { year: 2001 } },
+    expected: 422,
+  });
+  assert.equal(late.code, "REPONSE_INCOHERENTE");
+  // Motivation trop courte : le brouillon l’accepte, le dépôt la refuse.
+  const short = await api(a, path + "/depot", {
+    method: "POST",
+    headers: { "Idempotency-Key": randomUUID() },
+    body: { revision: d.revision, confirmed: true },
+    expected: 422,
+  });
+  assert.match(short.message, /au moins 100 caractères/);
+  await api(a, path, {
+    method: "PATCH",
+    body: { revision: d.revision, answers: { motivation: MOTIVATION } },
+  });
+  d = await api(a, path);
+  log(
+    "Contrôles de saisie : téléphone, nom, dates de naissance et de validité, années futures, cohérence avec la naissance, fin avant début et motivation trop courte refusés.",
+  );
+  await api(a, path, {
+    method: "PATCH",
+    body: { revision: d.revision, answers: { numero_piece_identite: "x 1" } },
+    expected: 422,
+  });
   await api(a, path + "/depot", {
     method: "POST",
     headers: { "Idempotency-Key": randomUUID() },
@@ -545,17 +639,18 @@ try {
     body: {
       revision: d.revision,
       statut: "incomplet",
-      motif: "Merci de préciser votre motivation fictive.",
-      echeance: new Date(Date.now() + 86400000).toISOString(),
     },
   });
   d = await api(a, path);
   assert.equal(d.editable, true);
+  // Message et échéance facultatifs : texte générique et 14 jours par défaut.
+  assert.match(d.complements[0].demande, /compléter/);
+  assert.ok(new Date(d.complements[0].echeance) > new Date(Date.now() + 13 * 86400000));
   await api(a, path, {
     method: "PATCH",
     body: {
       revision: d.revision,
-      answers: { motivation: "Complément fictif transmis à la coordination." },
+      answers: { motivation: MOTIVATION + " Complément transmis à la coordination." },
     },
   });
   d = await api(a, path);
@@ -572,14 +667,13 @@ try {
     body: {
       revision: d.revision,
       statut: "recevable",
-      motif: "Recevabilité fictive enregistrée par la coordination.",
     },
   });
   d = await api(coord, path);
   assert.equal(d.statut, "recevable");
   assert.ok(d.history.length >= 6);
   log(
-    "Coordination : dossier soumis retrouvé, pièces accessibles, complément transmis puis recevabilité historisée.",
+    "Coordination : dossier soumis retrouvé, pièces accessibles, complément sans message transmis puis recevabilité sans motif historisée.",
   );
   const bId = (
     await api(b, "candidatures", {
@@ -593,7 +687,7 @@ try {
     [0, 1].map((n) =>
       api(b, "candidatures/" + bId, {
         method: "PATCH",
-        body: { revision: bData.revision, answers: { nom: "Concurrent " + n } },
+        body: { revision: bData.revision, answers: { nom: ["Concurrent", "Rival"][n] } },
         expected: [200, 409],
       }),
     ),
@@ -606,6 +700,88 @@ try {
     concurrent.filter((r) => r.revision === bData.revision + 1).length,
     1,
   );
+  // Une même pièce d’identité ne sert qu’à une candidature par campagne, même avec un autre compte.
+  const bIdentity = await api(b, "candidatures/" + bId);
+  const taken = await api(b, "candidatures/" + bId, {
+    method: "PATCH",
+    body: {
+      revision: bIdentity.revision,
+      answers: { type_piece_identite: "CIN", numero_piece_identite: identityNumber.toLowerCase() },
+    },
+    expected: 409,
+  });
+  assert.equal(taken.code, "IDENTITE_DEJA_UTILISEE");
+  log("Clé unique : un numéro de CIN déjà déposé est refusé sur un autre compte.");
+  // CV d’abord : le CV est joint au dossier puis lu ; rien n’est enregistré sans confirmation.
+  const PDFDocument = (await import("pdfkit")).default;
+  const cvPdf = await new Promise((resolve, reject) => {
+    const doc = new PDFDocument();
+    const chunks = [];
+    doc.on("data", (c) => chunks.push(c));
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+    doc.on("error", reject);
+    for (const line of [
+      "Yasmine RECETTE",
+      "Téléphone : +212 6 11 22 33 44",
+      "Née le 02/05/1985",
+      "EXPÉRIENCE",
+      "2017 – aujourd’hui : Responsable des achats chez Entreprise Recette",
+      "2010 - 2017 : Acheteuse chez Société Témoin",
+      "FORMATION",
+      "2009 : Master en logistique — Université Témoin de Rabat",
+    ])
+      doc.text(line);
+    doc.end();
+  });
+  let bSession = await api(b, "candidatures/" + bId + "/assistant", {
+    method: "PUT",
+    body: {},
+  });
+  const cvForm = () => {
+    const form = new FormData();
+    form.set("revision", String(bIdentity.revision));
+    form.set("fichier", new File([cvPdf], "CV-recette.pdf", { type: "application/pdf" }));
+    return form;
+  };
+  await api(b, "assistant/" + bSession.id + "/cv", {
+    method: "POST",
+    body: cvForm(),
+    expected: 409,
+  });
+  await api(b, "assistant/" + bSession.id + "/consentement", {
+    method: "POST",
+    body: { accepte: true },
+  });
+  await api(a, "assistant/" + bSession.id + "/cv", {
+    method: "POST",
+    body: cvForm(),
+    expected: 404,
+  });
+  const read = await api(b, "assistant/" + bSession.id + "/cv", {
+    method: "POST",
+    body: cvForm(),
+  });
+  assert.ok(read.count >= 5, JSON.stringify(read));
+  bSession = await api(b, "candidatures/" + bId + "/assistant", {
+    method: "PUT",
+    body: {},
+  });
+  const proposed = Object.fromEntries(bSession.proposals.map((p) => [p.code, p.valeur]));
+  assert.equal(proposed.company, "Entreprise Recette");
+  assert.equal(proposed.position, "Responsable des achats");
+  assert.equal(proposed.year, 2009);
+  const afterCv = await api(b, "candidatures/" + bId);
+  assert.equal(afterCv.answers.company, undefined);
+  assert.ok(afterCv.pieces.some((p) => p.nom_original === "CV-recette.pdf"));
+  await api(b, "assistant/" + bSession.id + "/consentement", {
+    method: "POST",
+    body: { accepte: false },
+  });
+  assert.equal(
+    (await api(b, "candidatures/" + bId + "/assistant", { method: "PUT", body: {} })).proposals.length,
+    0,
+  );
+  log("CV lu après accord : propositions à confirmer, pièce jointe au dossier, retrait de l’accord sans trace.");
   const bLatest = await api(b, "candidatures/" + bId);
   const { assistantMessage, resumeAssistant } =
     await import("../src/server/assistant.ts");
