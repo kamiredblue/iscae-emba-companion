@@ -3,10 +3,12 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { statusLabels, type Application } from "@/lib/m1-types";
 import { api } from "./api";
-import { AnswerValue, QuestionField } from "./questions";
+import { QuestionField } from "./questions";
+import { Recap } from "./recap";
+import { alertsOf } from "@/lib/dossier";
 import { Avatar } from "./avatar";
 import { AssistantPanel } from "./assistant-panel";
-import { fileSize, PieceUpload } from "./piece-upload";
+import { PieceUpload } from "./piece-upload";
 import { Field, Help } from "../m2/common";
 
 /** Ce que contient chaque pièce, en mots simples. */
@@ -14,6 +16,8 @@ const pieceHelp: Record<string, string> = {
   diplome: "Une copie lisible de votre dernier diplôme.",
   cv: "Votre CV à jour (parcours, postes, formations).",
   cin: "Une copie recto verso de votre carte d’identité.",
+  identite:
+    "Une copie lisible de la pièce indiquée dans le dossier : CIN recto verso, page d’identité du passeport ou carte de séjour.",
   travail: "Une attestation de votre employeur actuel.",
   photo: "Une photo d’identité récente.",
   synthese: "Un court texte qui résume votre expérience professionnelle.",
@@ -42,7 +46,12 @@ export function ApplicationWorkspace({
   const [confirmed, setConfirmed] = useState(false);
   const [status, setStatus] = useState("en_verification");
   const [motif, setMotif] = useState("");
-  const [deadline, setDeadline] = useState("");
+  // Date limite proposée pour un complément : dans 14 jours (modifiable, facultative).
+  const [deadline, setDeadline] = useState(() => {
+    const d = new Date(Date.now() + 14 * 86400000);
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    return d.toISOString().slice(0, 16);
+  });
   const depositAttempt = useRef<{ revision: number; key: string } | null>(null);
   const load = useCallback(async () => {
     const d = await api<Application>(`candidatures/${id}`);
@@ -134,6 +143,41 @@ export function ApplicationWorkspace({
         body: JSON.stringify({ revision: data.revision, answers }),
       });
     }, "Réponses enregistrées.");
+  /** Enregistre seulement les réponses d’une rubrique (modification depuis le récapitulatif). */
+  async function saveSection(codes: string[]) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const answers = Object.fromEntries(
+        codes.filter((c) => c in draft).map((c) => [c, draft[c]]),
+      );
+      await api(`candidatures/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ revision: dossier.revision, answers }),
+      });
+      const d = await api<Application>(`candidatures/${id}`);
+      setData(d);
+      // Les autres rubriques gardent leurs modifications en cours.
+      setDraft((current) => ({
+        ...current,
+        ...Object.fromEntries(codes.map((c) => [c, d.answers[c]])),
+      }));
+      setConfirmed(false);
+      setNotice("Modification enregistrée.");
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+  const showRecap = () => {
+    setTab("Récapitulatif");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const alerts = alertsOf(data.questions, data.answers);
   return (
     <>
       <Link
@@ -196,8 +240,8 @@ export function ApplicationWorkspace({
       )}
       {dirty && (
         <p className="notice">
-          Vous avez des modifications non enregistrées : cliquez sur «
-          Enregistrer » en bas du formulaire.
+          Vous avez des modifications non enregistrées : pensez à les
+          enregistrer avant de quitter la page ou de déposer le dossier.
         </p>
       )}
       {data.complements
@@ -288,7 +332,7 @@ export function ApplicationWorkspace({
             type="button"
             className="fill-ways-submit"
             aria-current={tab === "Récapitulatif" ? "step" : undefined}
-            onClick={() => setTab("Récapitulatif")}
+            onClick={showRecap}
           >
             Vérifier et déposer →
           </button>
@@ -317,21 +361,37 @@ export function ApplicationWorkspace({
           </button>
         </nav>
       )}
-      {mode === "assistant" && tab !== "Récapitulatif" ? (
-        <AssistantPanel application={dossier} onSaved={load} />
+      {mode === "assistant" && !["Récapitulatif", "Pièces"].includes(tab) ? (
+        <AssistantPanel
+          application={dossier}
+          onSaved={load}
+          onRecap={showRecap}
+        />
       ) : (
         <>
-          <nav className="form-tabs" aria-label="Rubriques du dossier">
-            {sections.map((s) => (
+          {mode === "assistant" ? (
+            <div className="back-to-chat">
               <button
-                key={s}
-                aria-current={s === tab ? "step" : undefined}
-                onClick={() => setTab(s)}
+                type="button"
+                className="secondary small-button"
+                onClick={() => setTab("Identité")}
               >
-                {s}
+                ← Revenir à la conversation
               </button>
-            ))}
-          </nav>
+            </div>
+          ) : (
+            <nav className="form-tabs" aria-label="Rubriques du dossier">
+              {sections.map((s) => (
+                <button
+                  key={s}
+                  aria-current={s === tab ? "step" : undefined}
+                  onClick={() => setTab(s)}
+                >
+                  {s}
+                </button>
+              ))}
+            </nav>
+          )}
           <section className="panel">
             <div className="section-title">
               <h2>{tab}</h2>
@@ -447,45 +507,25 @@ export function ApplicationWorkspace({
               <>
                 <p className="muted">
                   {writable
-                    ? "Voici vos réponses enregistrées. Vérifiez-les, puis confirmez le dépôt en bas de page."
-                    : "Voici les réponses enregistrées dans le dossier."}
+                    ? "Voici votre dossier tel qu’il est enregistré. Une information est fausse ? Cliquez sur « Modifier » dans la rubrique concernée, puis confirmez le dépôt en bas de page."
+                    : "Voici les réponses et pièces enregistrées dans le dossier."}
                 </p>
-                <dl className="answers-list">
-                  {data.questions.map((q) => (
-                    <div key={q.id}>
-                      <dt>
-                        {q.libelle}
-                        {q.obligatoire ? " *" : ""}
-                      </dt>
-                      <dd>
-                        <AnswerValue
-                          question={q}
-                          value={data.answers[q.code]}
-                        />
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-                <h3>Pièces enregistrées</h3>
-                <ul>
-                  {data.categories
-                    .filter((c) => c.obligatoire)
-                    .map((c) => (
-                      <li key={c.id}>
-                        {c.libelle} :{" "}
-                        {(() => {
-                          const p = data.pieces.find(
-                            (p) => p.categorie_version_id === c.id,
-                          );
-                          return p
-                            ? `jointe (${p.nom_original}, ${fileSize(Number(p.octets))})`
-                            : "manquante";
-                        })()}
-                      </li>
-                    ))}
-                </ul>
+                <Recap
+                  data={data}
+                  draft={draft}
+                  setDraft={setDraft}
+                  editable={writable}
+                  busy={busy}
+                  onSaveSection={saveSection}
+                  onPieces={() => setTab("Pièces")}
+                />
                 {writable && (
                   <div className="submit-block">
+                    {alerts.map((a) => (
+                      <p className="submit-alert" key={a.code}>
+                        <strong>Avant de déposer :</strong> {a.message}
+                      </p>
+                    ))}
                     <label className="check-label">
                       <input
                         type="checkbox"
@@ -546,6 +586,7 @@ export function ApplicationWorkspace({
                         key={q.id}
                         question={q}
                         value={draft[q.code]}
+                        answers={draft}
                         disabled={!writable || busy}
                         onChange={(v) =>
                           setDraft((current) => ({ ...current, [q.code]: v }))
@@ -631,15 +672,11 @@ export function ApplicationWorkspace({
                   </select>
                 </Field>
                 <Field
-                  label={
-                    data.statut === "soumis"
-                      ? "Message (facultatif)"
-                      : "Message"
-                  }
+                  label="Message (facultatif)"
                   help={
                     status === "incomplet"
-                      ? "Écrivez ce que le candidat doit ajouter ou corriger : il verra ce message dans son dossier."
-                      : "Expliquez votre décision en quelques mots. Elle est gardée dans l’historique du dossier."
+                      ? "Facultatif : écrivez ce que le candidat doit ajouter ou corriger. Sans message, il reçoit une demande générale de compléter son dossier."
+                      : "Facultatif : quelques mots pour expliquer la décision. Ils sont gardés dans l’historique du dossier."
                   }
                 >
                   <textarea
@@ -647,19 +684,17 @@ export function ApplicationWorkspace({
                     onChange={(e) => setMotif(e.target.value)}
                     maxLength={2000}
                     rows={3}
-                    required={data.statut !== "soumis"}
                   />
                 </Field>
                 {status === "incomplet" && (
                   <Field
                     label="Date limite pour le complément"
-                    help="Le candidat pourra modifier son dossier jusqu’à cette date et cette heure."
+                    help="Le candidat pourra modifier son dossier jusqu’à cette date et cette heure. Proposée à 14 jours ; laissez vide pour garder ce délai."
                   >
                     <input
                       type="datetime-local"
                       value={deadline}
                       onChange={(e) => setDeadline(e.target.value)}
-                      required
                     />
                   </Field>
                 )}

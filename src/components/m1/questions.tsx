@@ -1,28 +1,37 @@
 "use client";
+import { useState } from "react";
 import type { GroupField, Question } from "@/lib/m1-types";
 import { Help } from "../m2/common";
+import { alertFor, labelFor } from "@/lib/dossier";
+import { dateBounds, problemOf, todayIso, yearMax } from "@/lib/controles";
 
 /** Explications simples, par question connue du formulaire. */
 const questionHelp: Record<string, string> = {
   nom: "Votre nom de famille, comme sur votre pièce d’identité.",
   prenom: "Votre prénom, comme sur votre pièce d’identité.",
   telephone:
-    "Un numéro où la coordination peut vous joindre. Exemple : 06 12 34 56 78.",
+    "Un numéro où la coordination peut vous joindre : des chiffres seulement, avec « + » pour un numéro étranger. Exemple : 06 12 34 56 78.",
   adresse: "Votre adresse postale actuelle (rue, ville).",
   nationalite: "Votre nationalité. Exemple : marocaine.",
   cin: "Le numéro de votre carte d’identité nationale (CIN).",
-  naissance: "Votre date de naissance.",
+  type_piece_identite:
+    "La pièce que vous allez utiliser : CIN si vous êtes de nationalité marocaine, sinon votre passeport ou votre carte de séjour.",
+  numero_piece_identite:
+    "Le numéro inscrit sur la pièce choisie, sans espaces (exemple : AB123456). Un même numéro ne peut servir qu’à une seule candidature par campagne.",
+  validite_piece_identite:
+    "La date de fin de validité inscrite sur la pièce. Une pièce expirée n’est pas acceptée : renouvelez-la ou choisissez une autre pièce en cours de validité.",
+  naissance: "Votre date de naissance, comme sur votre pièce d’identité.",
   degree:
     "Le diplôme le plus élevé que vous avez obtenu. Exemple : Master en finance.",
   school: "L’école ou l’université qui vous a délivré ce diplôme.",
   year: "L’année où vous avez obtenu ce diplôme. Exemple : 2018.",
   experience:
-    "Le nombre total d’années pendant lesquelles vous avez travaillé. Exemple : 7.",
+    "Le nombre total d’années pendant lesquelles vous avez travaillé. Exemple : 7. L’Executive MBA demande au moins 5 ans d’expérience comme cadre.",
   position:
     "L’intitulé de votre poste actuel. Exemple : Responsable financier.",
   company: "Le nom de l’entreprise où vous travaillez aujourd’hui.",
   motivation:
-    "Expliquez en quelques lignes pourquoi vous voulez suivre cet Executive MBA et ce que vous voulez en faire.",
+    "Expliquez en quelques lignes pourquoi vous voulez suivre cet Executive MBA et ce que vous voulez en faire. Au moins 100 caractères pour déposer le dossier.",
   exactitude:
     "Obligatoire pour déposer : vous confirmez que vos réponses sont vraies.",
   communication:
@@ -55,14 +64,23 @@ export function QuestionField({
   value,
   disabled,
   onChange,
+  answers,
 }: {
   question: Question;
   value: unknown;
   disabled: boolean;
   onChange: (value: unknown) => void;
+  /** Autres réponses du dossier : libellé adapté (« Numéro de passeport »). */
+  answers?: Record<string, unknown>;
 }) {
   const id = "answer-" + q.code;
-  const label = q.libelle + (q.obligatoire ? " *" : "");
+  const label = labelFor(q, answers) + (q.obligatoire ? " *" : "");
+  const alert = alertFor(q, value);
+  // Le contrôle s’affiche après la saisie (sortie du champ), pas à chaque lettre.
+  const [touched, setTouched] = useState(false);
+  const today = todayIso();
+  const problem =
+    touched && !disabled ? problemOf(q, value, answers ?? {}, today) : null;
   if (q.type === "groupe" && q.options.champs?.length)
     return (
       <GroupAnswer
@@ -71,6 +89,8 @@ export function QuestionField({
         disabled={disabled}
         onChange={onChange}
         help={helpFor(q)}
+        problem={problem}
+        onBlur={() => setTouched(true)}
       />
     );
   if (q.type === "booleen")
@@ -89,10 +109,17 @@ export function QuestionField({
         <Help text={helpFor(q)} />
       </div>
     );
+  const describedBy =
+    [problem && id + "-error", alert && id + "-alert"].filter(Boolean).join(" ") ||
+    undefined;
+  const bounds = q.type === "date" ? dateBounds(q, today) : null;
   const shared = {
     id,
     disabled,
     "aria-required": q.obligatoire,
+    "aria-invalid": problem ? true : undefined,
+    "aria-describedby": describedBy,
+    onBlur: () => setTouched(true),
     value: typeof value === "string" || typeof value === "number" ? value : "",
     onChange: (e: { target: { value: string } }) =>
       onChange(
@@ -139,13 +166,34 @@ export function QuestionField({
         <input
           {...shared}
           type={
-            q.type === "nombre" ? "number" : q.type === "date" ? "date" : "text"
+            q.type === "nombre"
+              ? "number"
+              : q.type === "date"
+                ? "date"
+                : q.options.format === "telephone"
+                  ? "tel"
+                  : "text"
           }
-          min={q.options.min}
-          max={q.options.max}
+          min={bounds ? bounds.min : q.options.min}
+          max={bounds ? bounds.max : yearMax(q.options, today)}
           step={q.type === "nombre" ? "any" : undefined}
           maxLength={q.options.maxLength ?? 2000}
+          {...(q.options.format === "identifiant"
+            ? { autoCapitalize: "characters", spellCheck: false, autoComplete: "off" }
+            : q.options.format === "telephone"
+              ? { inputMode: "tel" as const, autoComplete: "tel" }
+              : {})}
         />
+      )}
+      {problem && (
+        <p className="field-error" id={id + "-error"} role="alert">
+          {problem}
+        </p>
+      )}
+      {alert && (
+        <p className="field-alert" id={id + "-alert"} role="alert">
+          {alert}
+        </p>
       )}
       {q.type === "groupe" && (
         <small id={id + "-hint"} className="m2-muted">
@@ -176,13 +224,19 @@ function GroupAnswer({
   disabled,
   onChange,
   help,
+  problem,
+  onBlur,
 }: {
   question: Question;
   value: unknown;
   disabled: boolean;
   onChange: (value: unknown) => void;
   help: string;
+  /** Contrôle de saisie à corriger (année dans le futur, fin avant début…). */
+  problem: string | null;
+  onBlur: () => void;
 }) {
+  const today = todayIso();
   const items = groupItems(value);
   const fields = q.options.champs || [];
   const element = q.options.element || "Élément";
@@ -211,7 +265,7 @@ function GroupAnswer({
             f.type === "nombre" ? "number" : f.type === "date" ? "date" : "text"
           }
           min={f.min}
-          max={f.max}
+          max={f.type === "nombre" ? yearMax(f, today) : f.max}
           maxLength={f.type === "texte" ? 300 : undefined}
           value={typeof v === "string" || typeof v === "number" ? v : ""}
           onChange={(e) =>
@@ -230,7 +284,12 @@ function GroupAnswer({
     );
   };
   return (
-    <div className="group-answer" role="group" aria-labelledby={id + "-label"}>
+    <div
+      className="group-answer"
+      role="group"
+      aria-labelledby={id + "-label"}
+      onBlur={onBlur}
+    >
       <span className="field-label">
         <span id={id + "-label"}>
           {q.libelle + (q.obligatoire ? " *" : "")}
@@ -268,6 +327,11 @@ function GroupAnswer({
         >
           + {q.options.ajout || "Ajouter"}
         </button>
+      )}
+      {problem && (
+        <p className="field-error" role="alert">
+          {problem}
+        </p>
       )}
     </div>
   );

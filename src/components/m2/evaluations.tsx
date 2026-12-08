@@ -230,7 +230,7 @@ function EvaluationForm({
     );
   };
   const dirty = notes.some(changed);
-  // Même règle que le serveur : corriger une valeur déjà enregistrée demande une raison.
+  // Corriger une valeur déjà enregistrée : une raison peut être donnée (facultative).
   const needsReason = notes.some((n) => {
     const before = saved(n.critereId);
     return (
@@ -348,12 +348,12 @@ function EvaluationForm({
                 </Field>
                 <Field
                   label={
-                    "Commentaire" +
-                    (c.commentaire_requis ? " (obligatoire)" : "")
+                    "Commentaire (facultatif" +
+                    (c.commentaire_requis ? ", conseillé)" : ")")
                   }
                   help={
                     c.commentaire_requis
-                      ? "Obligatoire pour valider : justifiez votre note en quelques mots."
+                      ? "Facultatif mais conseillé pour ce critère : quelques mots qui justifient la note."
                       : "Facultatif : une remarque utile pour la coordination."
                   }
                 >
@@ -371,12 +371,11 @@ function EvaluationForm({
           ))}
           {!locked && needsReason && (
             <Field
-              label="Pourquoi modifiez-vous une note déjà enregistrée ?"
-              help="Une note ou un commentaire déjà enregistré a changé. La raison est gardée dans l’historique, avec l’ancienne et la nouvelle valeur."
+              label="Raison de la modification (facultatif)"
+              help="Une note ou un commentaire déjà enregistré a changé. Si vous indiquez une raison, elle est gardée dans l’historique avec l’ancienne et la nouvelle valeur."
             >
               <textarea
                 value={motif}
-                required
                 maxLength={2000}
                 rows={2}
                 placeholder="Ex. erreur de saisie"
@@ -421,7 +420,7 @@ function EvaluationForm({
             <button
               className="primary"
               disabled={
-                !confirmed || v.busy || a.busy || (needsReason && !motif.trim())
+                !confirmed || v.busy || a.busy
               }
               onClick={() =>
                 void v.run(async () => {

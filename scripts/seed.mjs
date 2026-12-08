@@ -172,6 +172,119 @@ const questionsV2 = questionsV1.flatMap((q) =>
       : [q],
 );
 
+/*
+ * Version 3 : pièce d’identité au choix (CIN, passeport ou carte de séjour), numéro
+ * obligatoire et unique par campagne, et alerte sous 5 ans d’expérience. Le minimum
+ * de 5 ans vient du dossier Word (L1 R1) ; l’exception possible à 4 ans et le texte
+ * exact de l’alerte restent à valider par l’ISCAE.
+ */
+const identite = [
+  [
+    "type_piece_identite",
+    "Pièce d’identité",
+    "Identité",
+    "choix",
+    true,
+    { choix: ["CIN", "Passeport", "Carte de séjour"] },
+  ],
+  [
+    "numero_piece_identite",
+    "Numéro de la pièce d’identité",
+    "Identité",
+    "texte",
+    true,
+    {
+      maxLength: 40,
+      format: "identifiant",
+      cleUnique: { type: "type_piece_identite" },
+      libelleSelon: {
+        question: "type_piece_identite",
+        valeurs: {
+          CIN: "Numéro de CIN",
+          Passeport: "Numéro de passeport",
+          "Carte de séjour": "Numéro de la carte de séjour",
+        },
+      },
+    },
+  ],
+  [
+    "validite_piece_identite",
+    "Date de fin de validité de la pièce",
+    "Identité",
+    "date",
+    false,
+    {},
+  ],
+];
+const alerteExperience = {
+  valeur: 5,
+  message:
+    "Moins de 5 ans d’expérience : en l’état, votre dossier ne sera pas recevable. L’Executive MBA exige au moins 5 ans d’expérience professionnelle comme cadre ; avec moins, la candidature ne peut pas être acceptée par la coordination.",
+};
+const questionsV3 = questionsV2.flatMap((q) =>
+  q[0] === "cin"
+    ? identite
+    : q[0] === "experience"
+      ? [[...q.slice(0, 5), { ...q[5], alerteMin: alerteExperience }]]
+      : [q],
+);
+/*
+ * Version 4 : contrôles de saisie (test de charge du 7 décembre 2026). Téléphone de
+ * 8 à 15 chiffres, nom et prénom en lettres, date de naissance entre 18 et 80 ans,
+ * pièce d’identité en cours de validité (date désormais obligatoire), années de
+ * diplôme et d’expérience pas dans le futur, fin d’une expérience pas avant son début,
+ * cohérence avec la date de naissance (15 ans d’écart au moins) et motivation d’au
+ * moins 100 caractères au dépôt. Seuils fictifs, à valider par l’ISCAE.
+ */
+const naissance15 = { question: "naissance", ecart: 15, sens: "annee" };
+const controlesV4 = {
+  nom: { format: "nom" },
+  prenom: { format: "nom" },
+  telephone: { format: "telephone" },
+  naissance: {
+    dates: {
+      min: "aujourdhui-80a",
+      max: "aujourdhui-18a",
+      messageMin: "cette date indique plus de 80 ans : vérifiez l’année.",
+      messageMax:
+        "cette date indique moins de 18 ans ou se situe dans le futur : vérifiez-la.",
+    },
+  },
+  validite_piece_identite: {
+    obligatoire: true,
+    dates: {
+      min: "aujourdhui",
+      max: "aujourdhui+20a",
+      messageMin:
+        "la pièce est expirée. Renouvelez-la ou choisissez une autre pièce en cours de validité.",
+      messageMax:
+        "une pièce d’identité n’est pas valable plus de 20 ans : vérifiez l’année.",
+    },
+  },
+  year: { anneeMax: 0, coherenceNaissance: naissance15 },
+  experience: {
+    coherenceNaissance: { question: "naissance", ecart: 15, sens: "duree" },
+  },
+  motivation: { minLength: 100 },
+};
+const champsV4 = {
+  annee: { anneeMax: 5, coherenceNaissance: naissance15 },
+  debut: { anneeMax: 0, coherenceNaissance: naissance15 },
+  fin: { anneeMax: 0, apres: "debut" },
+};
+const questionsV4 = questionsV3.map((q) => {
+  const { obligatoire, ...extra } = controlesV4[q[0]] ?? {};
+  const options = { ...q[5], ...extra };
+  if (options.champs)
+    options.champs = options.champs.map((f) => ({ ...f, ...champsV4[f.code] }));
+  return [...q.slice(0, 4), obligatoire ?? q[4], options];
+});
+const categoriesV3 = categories.map((c) =>
+  c[0] === "cin"
+    ? ["identite", "Copie de la pièce d’identité (CIN, passeport ou carte de séjour)", false]
+    : c,
+);
+
 const pool = new Pool({
   connectionString: process.env.DATABASE_ADMIN_URL || process.env.DATABASE_URL,
 });
@@ -300,34 +413,59 @@ try {
       [campaign.id, reference, contenu],
     );
   await seedM2(c, ids, campaign, form);
-  // Version courante du formulaire : celle des nouveaux dossiers.
-  const published = (
-    await c.query(
-      "SELECT id FROM formulaire_version WHERE campagne_id=$1 AND etat='publie'",
-      [campaign.id],
-    )
-  ).rows[0];
-  const upToDate =
-    published &&
-    (
+  /*
+   * Versions suivantes du formulaire, publiées dans l’ordre si la version publiée ne
+   * les contient pas encore : un numéro de version a ainsi le même contenu sur chaque
+   * base. Chaque publication retire la précédente ; les dossiers gardent leur version.
+   */
+  const versions = [
+    {
+      marker: "code='autres_etudes'",
+      questions: questionsV2,
+      categories,
+      summary: "rubriques répétables « + »",
+    },
+    {
+      marker: "code='type_piece_identite'",
+      questions: questionsV3,
+      categories: categoriesV3,
+      summary: "pièce d’identité au choix, numéro unique, alerte d’expérience",
+    },
+    {
+      marker: "code='telephone' AND options->>'format'='telephone'",
+      questions: questionsV4,
+      categories: categoriesV3,
+      summary: "contrôles de saisie",
+    },
+  ];
+  for (const version of versions) {
+    const published = (
       await c.query(
-        "SELECT 1 FROM question_version WHERE formulaire_version_id=$1 AND code='autres_experiences'",
-        [published.id],
+        "SELECT id FROM formulaire_version WHERE campagne_id=$1 AND etat='publie'",
+        [campaign.id],
       )
     ).rows[0];
-  if (!upToDate) {
+    const present =
+      published &&
+      (
+        await c.query(
+          `SELECT 1 FROM question_version WHERE formulaire_version_id=$1 AND ${version.marker}`,
+          [published.id],
+        )
+      ).rows[0];
+    if (present) continue;
     const next = (
       await c.query(
         "INSERT INTO formulaire_version(campagne_id,numero,etat,auteur_id) SELECT $1,COALESCE(max(numero),0)+1,'brouillon',$2 FROM formulaire_version WHERE campagne_id=$1 RETURNING id,numero",
         [campaign.id, ids["coordination@example.test"]],
       )
     ).rows[0];
-    for (const [ordre, q] of questionsV2.entries())
+    for (const [ordre, q] of version.questions.entries())
       await c.query(
         "INSERT INTO question_version(formulaire_version_id,code,libelle,rubrique,type,obligatoire,options,ordre) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8)",
         [next.id, ...q.slice(0, 5), JSON.stringify(q[5]), ordre],
       );
-    for (const q of categories)
+    for (const q of version.categories)
       await c.query(
         "INSERT INTO categorie_piece_version(formulaire_version_id,code,libelle,obligatoire,formats,max_octets) VALUES($1,$2,$3,$4,$5,5242880)",
         [next.id, ...q, ["application/pdf", "image/png", "image/jpeg"]],
@@ -343,7 +481,9 @@ try {
     console.log(
       "Formulaire v" +
         next.numero +
-        " publié (rubriques répétables). Les dossiers existants gardent leur version.",
+        " publié (" +
+        version.summary +
+        "). Les dossiers existants gardent leur version.",
     );
   }
   await c.query("COMMIT");

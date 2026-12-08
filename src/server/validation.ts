@@ -17,6 +17,13 @@ function groupFieldSchema(f: GroupField) {
   return z.preprocess((v) => (v === "" ? null : v), base.nullable().optional());
 }
 import { ensure } from "./errors.ts";
+import { IDENTIFIER, normalizeIdentifier } from "../lib/dossier.ts";
+import {
+  coherenceProblem,
+  coherenceSources,
+  fieldProblem,
+  todayIso,
+} from "../lib/controles.ts";
 export const uuid = z.uuid();
 export const revision = z.number().int().min(0);
 export const answersSchema = z
@@ -27,12 +34,24 @@ export const answersSchema = z
       .refine((value) => Object.keys(value).length <= 100),
   })
   .strict();
+/**
+ * Contrôle M1 des réponses : question de la version, type, bornes, formats et
+ * cohérence. `required` : contrôle complet du dépôt. `stored` : réponses déjà
+ * enregistrées, pour vérifier la cohérence d’une modification partielle (une année
+ * de diplôme avec la date de naissance déjà saisie, par exemple).
+ */
 export function validatedAnswers(
   questions: Question[],
   answers: Record<string, unknown>,
   required = false,
+  stored: Record<string, unknown> = {},
 ) {
   const result: Record<string, unknown> = {};
+  const today = todayIso();
+  const checked = (q: Question, value: unknown) => {
+    const problem = fieldProblem(q, value, today, required);
+    ensure(!problem, 422, "REPONSE_INVALIDE", q.libelle + " : " + problem);
+  };
   for (const code of Object.keys(answers))
     ensure(
       questions.some((q) => q.code === code),
@@ -64,6 +83,21 @@ export function validatedAnswers(
     }
     const o = q.options || {};
     let schema: z.ZodType = z.string().max(o.maxLength ?? 2000);
+    // Numéro de pièce d’identité : « ab 123 456 » est enregistré « AB123456 ».
+    if (q.type === "texte" && o.format === "identifiant") {
+      ensure(
+        typeof value === "string" &&
+          IDENTIFIER.test(normalizeIdentifier(value)),
+        422,
+        "REPONSE_INVALIDE",
+        q.libelle +
+          " : écrivez le numéro inscrit sur la pièce (4 à 20 lettres ou chiffres, sans espaces).",
+      );
+      value = normalizeIdentifier(value as string);
+    }
+    // Téléphone : espaces superflus retirés (« 06  12 34 » → « 06 12 34 »).
+    if (o.format === "telephone" && typeof value === "string")
+      value = value.trim().replace(/\s+/g, " ");
     if (q.type === "nombre")
       schema = z
         .number()
@@ -145,10 +179,24 @@ export function validatedAnswers(
                 " » est obligatoire.",
             );
         });
+      checked(q, items);
       result[q.code] = items;
       continue;
     }
+    checked(q, parsed.data);
     result[q.code] = parsed.data;
+  }
+  // Cohérence entre réponses : seulement celles que la demande modifie, tout au dépôt.
+  const merged = { ...stored, ...result };
+  for (const q of questions) {
+    const sources = coherenceSources(q);
+    if (
+      !sources.length ||
+      (!required && !(q.code in result) && !sources.some((c) => c in result))
+    )
+      continue;
+    const problem = coherenceProblem(q, merged, today);
+    ensure(!problem, 422, "REPONSE_INCOHERENTE", q.libelle + " : " + problem);
   }
   return result;
 }
