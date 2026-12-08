@@ -356,7 +356,7 @@ function GridForm({
                   de {grade(c.noteMin)} à {grade(c.noteMax)}
                 </td>
                 <td>{grade(c.coefficient)}</td>
-                <td>{c.commentaireRequis ? "Obligatoire" : "Facultatif"}</td>
+                <td>{c.commentaireRequis ? "Conseillé" : "Facultatif"}</td>
               </tr>
             ))}
           </tbody>
@@ -482,9 +482,9 @@ function GridForm({
                     update(i, "commentaireRequis", e.target.checked)
                   }
                 />
-                Commentaire obligatoire
+                Commentaire conseillé
               </label>
-              <Help text="Si c’est coché, l’évaluateur doit écrire un commentaire sur ce critère pour pouvoir valider ses notes." />
+              <Help text="Si c’est coché, l’évaluateur est invité à commenter ce critère. Le commentaire reste facultatif : il ne bloque jamais la validation des notes." />
             </span>
             <button
               type="button"

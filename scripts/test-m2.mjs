@@ -344,12 +344,13 @@ try {
     { revision: 0, notes: [note1] },
     409,
   );
-  await patch(
-    e,
-    "evaluations/" + evaluation.id,
-    { revision: detail.revision, notes: [{ ...note1, valeur: 16 }] },
-    422,
-  );
+  // Modifier une note déjà enregistrée : la raison est facultative.
+  await patch(e, "evaluations/" + evaluation.id, {
+    revision: detail.revision,
+    notes: [{ ...note1, valeur: 14 }],
+  });
+  detail = await api(e, "evaluations/" + evaluation.id);
+  assert.equal(Number(detail.notes[0].valeur), 14);
   await patch(e, "evaluations/" + evaluation.id, {
     revision: detail.revision,
     motif: "Correction de la saisie fictive",
@@ -417,7 +418,7 @@ try {
     /verrouillee/,
   );
   log(
-    "Brouillon retrouvé après reconnexion, barème/complétude/révision/motif contrôlés, validation idempotente et verrouillage API + PostgreSQL.",
+    "Brouillon retrouvé après reconnexion, barème/complétude/révision contrôlés, raison de modification facultative, validation idempotente et verrouillage API + PostgreSQL.",
   );
   const next = await post(
     af,
@@ -464,6 +465,8 @@ try {
     { description: "Incident fictif sans conséquence automatique." },
     201,
   );
+  // Description facultative : un texte générique est enregistré.
+  await post(co, `affectations/${assignment.id}/incidents`, {}, 201);
   let res = await api(co, `sessions-concours/${session.id}/resultats`);
   await api(af, `sessions-concours/${session.id}/resultats`, { expected: 403 });
   assert.equal(res.items[0].etat, "en_attente");
@@ -500,7 +503,8 @@ try {
   assert.match(res.items[0].motifs.join(" "), /absence/);
   await api(co, `affectations/${assignment.id}/presence`, {
     method: "PUT",
-    body: { statut: "present", motif: "Fin du test absence" },
+    // Correction d’une présence déjà enregistrée, sans raison : acceptée.
+    body: { statut: "present" },
   });
   const oral = await post(
     co,
@@ -562,19 +566,7 @@ try {
     notes: oralNotes,
   });
   oralDetail = await api(e, "evaluations/" + oralEvaluation.id);
-  await post(
-    e,
-    `evaluations/${oralEvaluation.id}/validation`,
-    { revision: oralDetail.revision },
-    422,
-  );
-  oralNotes[0].commentaire = "Appréciation orale fictive";
-  await patch(e, "evaluations/" + oralEvaluation.id, {
-    revision: oralDetail.revision,
-    motif: "Ajout du commentaire obligatoire",
-    notes: oralNotes,
-  });
-  oralDetail = await api(e, "evaluations/" + oralEvaluation.id);
+  // Commentaire conseillé sur ce critère, mais jamais obligatoire pour valider.
   await post(e, `evaluations/${oralEvaluation.id}/validation`, {
     revision: oralDetail.revision,
   });
@@ -590,7 +582,7 @@ try {
   );
   assert.equal(filtered.items.length, 1);
   log(
-    "Écrit + oral, commentaire obligatoire, règle devenue incomplète et moyenne fictive pondérée 14,67/20 vérifiés.",
+    "Écrit + oral, commentaire conseillé non bloquant, règle devenue incomplète et moyenne fictive pondérée 14,67/20 vérifiés.",
   );
   const csv = await api(
     co,

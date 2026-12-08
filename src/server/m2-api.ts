@@ -205,7 +205,15 @@ export async function handleM2(
           actor,
           id,
           z
-            .object({ description: z.string().trim().min(1).max(4000) })
+            .object({
+              // Facultative : sans texte, l’incident est simplement signalé.
+              description: z
+                .string()
+                .trim()
+                .max(4000)
+                .default("")
+                .transform((d) => d || "Incident signalé (sans précision)."),
+            })
             .strict()
             .parse(await json()).description,
         ),

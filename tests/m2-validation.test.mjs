@@ -59,13 +59,13 @@ test("M2: brouillon partiel, bornes, critère étranger et doublons", () => {
     /plusieurs/,
   );
 });
-test("M2: validation complète et commentaire obligatoire", () => {
+test("M2: validation complète, commentaire conseillé mais jamais obligatoire", () => {
   assert.throws(() => validateNotes(criteria, [], true), /manquante/);
   const notes = [
     { critereId: first, valeur: 16, commentaire: "" },
     { critereId: second, valeur: 8, commentaire: "" },
   ];
-  assert.throws(() => validateNotes(criteria, notes, true), /Commentaire/);
+  assert.doesNotThrow(() => validateNotes(criteria, notes, true));
   notes[0].commentaire = "Argumentaire";
   assert.doesNotThrow(() => validateNotes(criteria, notes, true));
 });

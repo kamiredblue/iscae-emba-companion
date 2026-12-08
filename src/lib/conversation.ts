@@ -7,6 +7,7 @@
  * enregistrement, et le serveur la valide avec les règles du formulaire.
  */
 import type { Question } from "./m1-types.ts";
+import { IDENTIFIER, labelFor, normalizeIdentifier } from "./dossier.ts";
 
 export type ConvQuestion = Pick<
   Question,
@@ -126,6 +127,21 @@ export function parseDate(text: string) {
   return null;
 }
 
+/** Autres façons courantes de nommer une réponse de liste (pièce d’identité…). */
+const CHOICE_ALIASES: Record<string, string[]> = {
+  cin: ["carte d identite", "carte nationale", "cnie", "carte d identite nationale"],
+  passeport: ["passport"],
+  "carte de sejour": [
+    "titre de sejour",
+    "sejour",
+    "carte de residence",
+    "carte de resident",
+    "residence",
+    "resident",
+    "residanat",
+    "residant",
+  ],
+};
 const isPhone = (q: ConvQuestion) =>
   /telephone|portable|mobile|gsm|\btel\b/.test(plain(q.code + " " + q.libelle));
 /** Formules d’introduction retirées d’une réponse courte : « c’est … », « mon nom est … ». */
@@ -185,12 +201,30 @@ export function directAnswer(
       if (exact.length === 1) return { value: exact[0] };
       const near = options.filter((o) => {
         const p = plain(o);
-        return p.length >= 3 && (t.includes(p) || (t.length >= 3 && p.includes(t)));
+        return (
+          (p.length >= 3 && (t.includes(p) || (t.length >= 3 && p.includes(t)))) ||
+          (CHOICE_ALIASES[p] ?? []).some((a) => (" " + t + " ").includes(" " + a + " "))
+        );
       });
       return near.length === 1 ? { value: near[0] } : null;
     }
     case "texte": {
       const max = q.options.maxLength ?? 2000;
+      // Numéro de pièce d’identité : « mon passeport c’est le XY 123 4567 ».
+      if (q.options.format === "identifiant") {
+        const ids = [
+          ...new Set(
+            [
+              ...raw.matchAll(
+                /\b([A-Za-z]{0,3}[\s-]?\d[\d\s-]{2,18}\d|[A-Za-z0-9]*\d[A-Za-z0-9]{3,19})\b/g,
+              ),
+            ]
+              .map((m) => normalizeIdentifier(m[1]))
+              .filter((v) => IDENTIFIER.test(v)),
+          ),
+        ];
+        return ids.length === 1 ? { value: ids[0] } : null;
+      }
       // Rubrique de texte long déclarée (motivation…) : le message entier, à partir de quelques mots.
       if ((q.options.maxLength ?? 0) >= 1000)
         return count >= 3 ? { value: raw.slice(0, max) } : null;
@@ -222,6 +256,11 @@ const PHRASES: [RegExp, string][] = [
   [/telephone|portable|gsm|mobile/, "À quel numéro de téléphone peut-on vous joindre ?"],
   [/^adresse/, "Quelle est votre adresse postale ?"],
   [/nationalite/, "Quelle est votre nationalité ?"],
+  [
+    /^piece d identite$/,
+    "Quelle pièce d’identité avez-vous : une CIN, un passeport ou une carte de séjour ?",
+  ],
+  [/validite/, "Jusqu’à quelle date votre pièce d’identité est-elle valable ?"],
   [/^cin\b|carte d identite/, "Quel est le numéro de votre carte d’identité nationale (CIN) ?"],
   [/naissance/, "Quelle est votre date de naissance ?"],
   [/annee d obtention/, "En quelle année l’avez-vous obtenu ?"],
@@ -238,9 +277,28 @@ const PHRASES: [RegExp, string][] = [
   [/communication/, "Souhaitez-vous recevoir les actualités et communications du programme ?"],
 ];
 
+/** Pièce choisie → façon de la nommer dans la question du numéro. */
+const DOCUMENT_NAMES: Record<string, string> = {
+  CIN: "votre CIN",
+  Passeport: "votre passeport",
+  "Carte de séjour": "votre carte de séjour",
+};
+
 /** La question posée au candidat, en langage courant. */
-export function naturalQuestion(q: ConvQuestion) {
-  const label = plain(q.libelle);
+export function naturalQuestion(
+  q: ConvQuestion,
+  answers: Record<string, unknown> = {},
+) {
+  // Numéro de pièce d’identité : la question suit la pièce choisie juste avant.
+  const rule = q.options.libelleSelon;
+  if (rule) {
+    const chosen = answers[rule.question];
+    if (typeof chosen === "string" && DOCUMENT_NAMES[chosen])
+      return `Quel est le numéro de ${DOCUMENT_NAMES[chosen]} ?`;
+    if (q.options.format === "identifiant")
+      return "Quel est le numéro de votre pièce d’identité ?";
+  }
+  const label = plain(labelFor(q, answers));
   const found = PHRASES.find(([re]) => re.test(label));
   if (found) return found[1];
   switch (q.type) {
@@ -259,10 +317,19 @@ export function naturalQuestion(q: ConvQuestion) {
 
 /** Petite aide sous la question, quand elle évite une erreur de format. */
 export function answerHint(q: ConvQuestion) {
-  if (q.type === "date") return "Par exemple : 14/03/1988.";
+  if (q.type === "date")
+    return /validit/.test(q.code)
+      ? "Par exemple : 30/06/" + (new Date().getFullYear() + 4) + ". Une pièce expirée n’est pas acceptée."
+      : "Par exemple : 14/03/1988.";
   if (q.type === "texte" && isPhone(q)) return "Par exemple : 06 12 34 56 78.";
+  if (q.type === "texte" && q.options.format === "identifiant")
+    return "Recopiez le numéro inscrit sur la pièce, par exemple AB123456. Il ne peut servir qu’à une seule candidature par campagne.";
   if (q.type === "texte" && (q.options.maxLength ?? 0) >= 1000)
-    return "Quelques phrases suffisent. Je vous montrerai le texte avant de l’enregistrer.";
+    return (
+      "Quelques phrases suffisent" +
+      (q.options.minLength ? ` (au moins ${q.options.minLength} caractères)` : "") +
+      ". Je vous montrerai le texte avant de l’enregistrer."
+    );
   if (q.type === "booleen" && q.obligatoire)
     return "Répondez « oui » pour confirmer : c’est obligatoire pour déposer le dossier.";
   if (q.type === "choix") return "Choisissez une réponse ci-dessous ou écrivez-la.";
@@ -317,14 +384,17 @@ export function composeTurn({
   next,
   n,
   lead,
+  answers,
 }: {
   opening?: string;
   previous?: ConvQuestion | null;
   next: ConvQuestion;
   n: number;
   lead?: string;
+  /** Réponses déjà connues, pour adapter la formulation (pièce d’identité…). */
+  answers?: Record<string, unknown>;
 }) {
-  const phrase = naturalQuestion(next);
+  const phrase = naturalQuestion(next, answers);
   const section =
     previous && previous.rubrique !== next.rubrique ? sectionIntro(next.rubrique) : "";
   const hint = answerHint(next);

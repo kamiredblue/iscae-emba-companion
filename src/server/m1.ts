@@ -5,6 +5,7 @@ import { query, transaction } from "./db.ts";
 import { ensure } from "./errors.ts";
 import { validatedAnswers } from "./validation.ts";
 import type { Question } from "../lib/m1-types.ts";
+import { identityKey } from "../lib/dossier.ts";
 
 export async function audit(
   client: PoolClient,
@@ -104,7 +105,12 @@ export async function applyAnswers(
   questions: Question[],
   values: Record<string, unknown>,
 ) {
-  const validated = validatedAnswers(questions, values);
+  const validated = validatedAnswers(
+    questions,
+    values,
+    false,
+    await answersFor(client, row.id as string),
+  );
   for (const [code, value] of Object.entries(validated))
     await client.query(
       `INSERT INTO reponse(candidature_id,question_version_id,formulaire_version_id,valeur) VALUES($1,$2,$3,$4::jsonb)
@@ -116,10 +122,67 @@ export async function applyAnswers(
         JSON.stringify(value),
       ],
     );
+  if (
+    questions.some(
+      (q) =>
+        q.options?.cleUnique &&
+        (q.code in validated || q.options.cleUnique.type in validated),
+    )
+  )
+    await identityAvailable(
+      client,
+      row,
+      questions,
+      await answersFor(client, String(row.id)),
+    );
   await client.query("UPDATE candidature SET revision=revision+1 WHERE id=$1", [
     row.id,
   ]);
   return Number(row.revision) + 1;
+}
+const IDENTITE_DEJA_UTILISEE =
+  "Ce numéro de pièce d’identité figure déjà sur une candidature déposée pour cette campagne. Une même personne ne peut déposer qu’une seule candidature par campagne, même avec un autre compte. S’il s’agit d’une erreur, contactez la coordination.";
+/** Refuse un numéro de pièce d’identité déjà porté par une autre candidature déposée. */
+async function identityAvailable(
+  client: PoolClient,
+  row: Record<string, unknown>,
+  questions: Question[],
+  answers: Record<string, unknown>,
+) {
+  const key = identityKey(questions, answers);
+  if (!key) return;
+  const { rows } = await client.query(
+    "SELECT 1 FROM cle_identite WHERE campagne_id=$1 AND type=$2 AND numero=$3 AND candidature_id<>$4",
+    [row.campagne_id, key.type, key.numero, row.id],
+  );
+  ensure(!rows[0], 409, "IDENTITE_DEJA_UTILISEE", IDENTITE_DEJA_UTILISEE);
+}
+/**
+ * Au dépôt : réserve le numéro de pièce d’identité pour ce dossier. La contrainte
+ * d’unicité de PostgreSQL arbitre deux dépôts simultanés avec le même numéro.
+ */
+async function reserveIdentity(
+  client: PoolClient,
+  row: Record<string, unknown>,
+  questions: Question[],
+  answers: Record<string, unknown>,
+) {
+  const key = identityKey(questions, answers);
+  if (key === undefined) return;
+  ensure(
+    key,
+    422,
+    "CHAMP_REQUIS",
+    "Pièce d’identité : indiquez son type et son numéro.",
+  );
+  await client.query("DELETE FROM cle_identite WHERE candidature_id=$1", [
+    row.id,
+  ]);
+  const { rows } = await client.query(
+    "INSERT INTO cle_identite(campagne_id,type,numero,candidature_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING 1",
+    [row.campagne_id, key.type, key.numero, row.id],
+  );
+  ensure(rows[0], 409, "IDENTITE_DEJA_UTILISEE", IDENTITE_DEJA_UTILISEE);
 }
 export async function openCampaigns() {
   return query(
@@ -430,6 +493,8 @@ export async function verifyPiece(
     return { id, etat };
   });
 }
+const COMPLEMENT_PAR_DEFAUT =
+  "La coordination vous demande de compléter ou de corriger votre dossier (réponses ou pièces). Contactez-la si vous avez besoin de précisions.";
 export async function changeStatus(
   actor: Actor,
   id: string,
@@ -457,24 +522,22 @@ export async function changeStatus(
       "TRANSITION_INTERDITE",
       "Transition de statut non autorisée.",
     );
-    if (statut !== "en_verification")
-      ensure(
-        motif.trim(),
-        422,
-        "MOTIF_REQUIS",
-        "Un motif ou une demande de complément est nécessaire.",
-      );
+    // Le message est facultatif pour toutes les décisions.
+    motif = motif.trim();
     if (statut === "incomplet") {
+      // Sans date choisie, le candidat dispose de 14 jours (délai à valider par l’ISCAE).
+      const limit = echeance
+        ? new Date(echeance)
+        : new Date(new Date(row.maintenant).getTime() + 14 * 86400000);
       ensure(
-        echeance &&
-          new Date(echeance).getTime() > new Date(row.maintenant).getTime(),
+        limit.getTime() > new Date(row.maintenant).getTime(),
         422,
         "ECHEANCE_REQUISE",
-        "Précisez une échéance future pour le complément.",
+        "La date limite du complément doit être dans le futur.",
       );
       await client.query(
         "INSERT INTO complement(candidature_id,auteur_id,demande,echeance) VALUES($1,$2,$3,$4)",
-        [id, actor.id, motif, echeance],
+        [id, actor.id, motif || COMPLEMENT_PAR_DEFAUT, limit.toISOString()],
       );
     }
     await client.query(
@@ -533,6 +596,7 @@ export async function submitApplication(
     const questions = await definitions(client, row.formulaire_version_id);
     const answers = await answersFor(client, id);
     validatedAnswers(questions, answers, true);
+    await reserveIdentity(client, row, questions, answers);
     const missing = await client.query(
       `SELECT c.libelle FROM categorie_piece_version c WHERE c.formulaire_version_id=$1 AND c.obligatoire
       AND NOT EXISTS(SELECT 1 FROM piece p WHERE p.candidature_id=$2 AND p.categorie_version_id=c.id AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id))`,

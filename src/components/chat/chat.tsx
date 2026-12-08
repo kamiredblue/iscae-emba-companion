@@ -16,7 +16,7 @@ export type ChatItem = {
   role: "assistant" | "user";
   text?: string;
   sources?: ChatSource[];
-  tone?: "error" | "success";
+  tone?: "error" | "success" | "warn";
   /** Bloc riche affiché sous le texte (carte de confirmation, résultats…). */
   content?: ReactNode;
   /** Bloc affiché avant le texte (reçu d’enregistrement…). */
@@ -119,6 +119,9 @@ export function ChatWindow({
   progress,
   style,
   className,
+  onFiles,
+  accept,
+  attachLabel = "Joindre un document",
 }: {
   title: string;
   status?: string;
@@ -143,9 +146,16 @@ export function ChatWindow({
   progress?: { done: number; total: number; label: string };
   style?: CSSProperties;
   className?: string;
+  /** Fichiers joints par le trombone ou par glisser-déposer dans la fenêtre. */
+  onFiles?: (files: File[]) => void;
+  accept?: string;
+  attachLabel?: string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const canAttach = !!onFiles && !disabled;
   const stick = useRef(true);
   const [away, setAway] = useState(false);
   const last = items[items.length - 1];
@@ -165,7 +175,30 @@ export function ChatWindow({
   const toneClass =
     statusTone === "demo" ? " demo" : statusTone === "off" ? " off" : "";
   return (
-    <section className={"cw" + (className ? " " + className : "")} style={style}>
+    <section
+      className={"cw" + (className ? " " + className : "") + (dragging ? " dragging" : "")}
+      style={style}
+      onDragOver={(e) => {
+        if (!canAttach || !e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={(e) => {
+        if (!canAttach) return;
+        e.preventDefault();
+        setDragging(false);
+        const files = [...e.dataTransfer.files];
+        if (files.length) onFiles!(files);
+      }}
+    >
+      {dragging && (
+        <div className="cw-dropzone" aria-hidden="true">
+          <span>Déposez vos documents ici</span>
+        </div>
+      )}
       <header className="cw-top">
         <div className="cw-id">
           <span className="cw-avatar">
@@ -305,6 +338,34 @@ export function ChatWindow({
         }}
       >
         <div className="cw-field">
+          {onFiles && (
+            <>
+              <button
+                type="button"
+                className="cw-attach"
+                disabled={!canAttach || busy}
+                aria-label={attachLabel}
+                title={attachLabel}
+                onClick={() => picker.current?.click()}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M20.5 11.5l-8.1 8.1a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8" />
+                </svg>
+              </button>
+              <input
+                ref={picker}
+                type="file"
+                multiple
+                accept={accept}
+                hidden
+                onChange={(e) => {
+                  const files = [...(e.target.files ?? [])];
+                  e.target.value = "";
+                  if (files.length) onFiles(files);
+                }}
+              />
+            </>
+          )}
           <label htmlFor={`cw-${title}`} className="visually-hidden">
             Votre message
           </label>

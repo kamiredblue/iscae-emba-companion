@@ -1261,6 +1261,94 @@ function EnrollPanel({ plan, refresh }: Ctx) {
     </section>
   );
 }
+/* Regroupement des candidats à inscrire (étape 3). */
+type Candidate = Plan["candidats"][number];
+const GROUPINGS = {
+  aucun: "Sans groupe (ordre alphabétique)",
+  experience: "Années d’expérience",
+  formation: "Diplôme",
+  employeur: "Employeur",
+  paquets: "Paquets de même taille",
+} as const;
+type Grouping = keyof typeof GROUPINGS;
+const plain = (v: string) =>
+  v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+const textOf = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+function yearsOf(c: Candidate) {
+  const v = c.profil?.experience;
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+const BANDS: [string, number][] = [
+  ["Moins de 5 ans", 5],
+  ["5 à 9 ans", 10],
+  ["10 à 14 ans", 15],
+  ["15 ans et plus", Infinity],
+];
+function profileLine(c: Candidate) {
+  const n = yearsOf(c);
+  const job = [textOf(c.profil?.position), textOf(c.profil?.company)]
+    .filter(Boolean)
+    .join(" — ");
+  return [
+    textOf(c.profil?.degree),
+    n === null ? "" : n + " an" + (n > 1 ? "s" : ""),
+    job,
+  ].filter(Boolean);
+}
+function matches(c: Candidate, search: string) {
+  const q = plain(search);
+  if (!q) return true;
+  const hay = plain(
+    [c.name, c.code, textOf(c.profil?.degree), textOf(c.profil?.school), textOf(c.profil?.position), textOf(c.profil?.company)].join(" "),
+  );
+  return q.split(/\s+/).every((w) => hay.includes(w));
+}
+function groupCandidates(list: Candidate[], by: Grouping, size: number) {
+  if (by === "aucun") return [{ key: "tous", label: "", items: list }];
+  if (by === "paquets") {
+    const out: { key: string; label: string; items: Candidate[] }[] = [];
+    for (let i = 0; i < list.length; i += size) {
+      const items = list.slice(i, i + size);
+      out.push({
+        key: "p" + i,
+        label:
+          "Groupe " +
+          (out.length + 1) +
+          " : " +
+          items[0].name +
+          (items.length > 1 ? " → " + items[items.length - 1].name : ""),
+        items,
+      });
+    }
+    return out;
+  }
+  const missing = by === "experience" ? "Expérience non renseignée" : by === "formation" ? "Diplôme non renseigné" : "Employeur non renseigné";
+  const map = new Map<string, { key: string; label: string; items: Candidate[]; rank: number }>();
+  for (const c of list) {
+    let label: string;
+    let rank = 0;
+    if (by === "experience") {
+      const n = yearsOf(c);
+      const band = n === null ? -1 : BANDS.findIndex(([, max]) => n < max);
+      label = band < 0 ? missing : BANDS[band][0];
+      rank = band < 0 ? BANDS.length : band;
+    } else {
+      label = textOf(by === "formation" ? c.profil?.degree : c.profil?.company) || missing;
+      rank = label === missing ? 1 : 0;
+    }
+    const key = plain(label);
+    const g = map.get(key) ?? { key, label, items: [], rank };
+    g.items.push(c);
+    map.set(key, g);
+  }
+  return [...map.values()].sort(
+    (x, y) =>
+      x.rank - y.rank ||
+      (by === "experience" ? 0 : x.label.localeCompare(y.label, "fr")),
+  );
+}
 function EnrollForm({
   slot,
   plan,
@@ -1285,8 +1373,56 @@ function EnrollForm({
   const [evaluators, setEvaluators] = useState<string[]>(
     jury?.membres.map((m) => m.id) || [],
   );
+  const [search, setSearch] = useState("");
+  const [grouping, setGrouping] = useState<Grouping>("aucun");
+  const [size, setSize] = useState(10);
+  const [ask, setAsk] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [aiNote, setAiNote] = useState("");
   const toggle = (list: string[], id: string, on: boolean) =>
     on ? [...list, id] : list.filter((x) => x !== id);
+  const visible = available.filter((c) => matches(c, search));
+  const groups = groupCandidates(visible, grouping, size);
+  const setMany = (ids: string[], on: boolean) =>
+    setPicked((old) =>
+      on
+        ? [...new Set([...old, ...ids])]
+        : old.filter((id) => !ids.includes(id)),
+    );
+  const allVisible = visible.length > 0 && visible.every((c) => picked.includes(c.id));
+  const pickWithAssistant = async () => {
+    if (!ask.trim() || asking) return;
+    setAsking(true);
+    setAiNote("");
+    a.setError("");
+    try {
+      const r = await send<{
+        etiquettes: string[];
+        remarques: string[];
+        ids: string[];
+      }>("selection/assistant", "POST", { message: ask.trim() });
+      const found = new Set(r.ids);
+      const hits = available.filter((c) => found.has(c.id)).map((c) => c.id);
+      setPicked(hits);
+      setSearch("");
+      setAiNote(
+        (hits.length
+          ? hits.length + " candidat(s) coché(s)"
+          : "Aucun candidat disponible ici ne correspond") +
+          (r.etiquettes.length ? " — critères compris : " + r.etiquettes.join(" · ") : "") +
+          "." +
+          (r.ids.length > hits.length
+            ? " Les autres dossiers trouvés ne sont pas recevables ou sont déjà inscrits à cette épreuve."
+            : "") +
+          (r.remarques.length ? " " + r.remarques.join(" ") : "") +
+          " Vérifiez la liste avant d’inscrire.",
+      );
+    } catch (e) {
+      a.setError(e instanceof Error ? e.message : "L’assistant n’a pas pu répondre.");
+    } finally {
+      setAsking(false);
+    }
+  };
   return (
     <form
       onSubmit={(e) => {
@@ -1320,7 +1456,7 @@ function EnrollForm({
     >
       <Group
         label="2. Candidats à inscrire"
-        help="Seuls les dossiers acceptés (recevables) de cette campagne apparaissent, sauf ceux déjà inscrits à cette épreuve."
+        help="Seuls les dossiers acceptés (recevables) de cette campagne apparaissent, sauf ceux déjà inscrits à cette épreuve. Vous pouvez chercher, regrouper, cocher un groupe entier ou demander à l’assistant de cocher pour vous."
       >
         {available.length === 0 ? (
           <p className="muted">
@@ -1328,37 +1464,166 @@ function EnrollForm({
           </p>
         ) : (
           <>
-            <button
-              type="button"
-              className="text-button"
-              onClick={() =>
-                setPicked(
-                  picked.length === available.length
-                    ? []
-                    : available.map((c) => c.id),
-                )
-              }
-            >
-              {picked.length === available.length
-                ? "Tout décocher"
-                : "Tout cocher"}
-            </button>
-            <div className="check-list">
-              {available.map((c) => (
-                <label className="m2-check" key={c.id}>
+            <div className="enroll-ai">
+              <span className="field-label">
+                Cocher avec l’assistant
+                <Help text="Décrivez les candidats à cocher, par exemple « au moins 10 ans d’expérience » ou « formation en finance, poste de direction ». L’IA traduit seulement votre demande en critères : elle ne voit pas les dossiers. Le résultat est une proposition, vérifiez la liste avant d’inscrire." />
+              </span>
+              <div className="enroll-ai-row">
+                <input
+                  value={ask}
+                  maxLength={2000}
+                  aria-label="Demande à l’assistant"
+                  placeholder="Ex. au moins 10 ans d’expérience dans la banque"
+                  onChange={(e) => setAsk(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void pickWithAssistant();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={!ask.trim() || asking}
+                  onClick={() => void pickWithAssistant()}
+                >
+                  {asking ? "Recherche…" : "Cocher les correspondants"}
+                </button>
+              </div>
+              {aiNote && (
+                <p className="m2-muted" role="status">
+                  {aiNote}
+                </p>
+              )}
+            </div>
+            <div className="enroll-tools">
+              <Field
+                label="Rechercher"
+                help="Un nom, un code candidat, un diplôme, un poste ou un employeur."
+              >
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Ex. Benali, Master, banque…"
+                />
+              </Field>
+              <Field
+                label="Regrouper par"
+                help="Range la liste en groupes : par années d’expérience, par diplôme, par employeur, ou en paquets de même taille (pratique pour répartir les candidats sur plusieurs horaires)."
+              >
+                <select
+                  value={grouping}
+                  onChange={(e) => setGrouping(e.target.value as Grouping)}
+                >
+                  {Object.entries(GROUPINGS).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {grouping === "paquets" && (
+                <Field
+                  label="Taille d’un paquet"
+                  help="Nombre de candidats par groupe, par ordre alphabétique. Par exemple, le nombre de places d’un horaire."
+                >
                   <input
-                    type="checkbox"
-                    checked={picked.includes(c.id)}
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={size}
                     onChange={(e) =>
-                      setPicked((old) => toggle(old, c.id, e.target.checked))
+                      setSize(Math.max(1, Math.min(500, Number(e.target.value) || 1)))
                     }
                   />
-                  <span>
-                    {c.name} <small className="m2-muted inline">{c.code}</small>
-                  </span>
-                </label>
-              ))}
+                </Field>
+              )}
             </div>
+            <div className="enroll-summary">
+              <strong>
+                {picked.length} coché{picked.length > 1 ? "s" : ""}
+              </strong>
+              <span className="m2-muted inline">
+                sur {available.length} disponible{available.length > 1 ? "s" : ""}
+                {visible.length !== available.length
+                  ? " (" + visible.length + " affiché" + (visible.length > 1 ? "s" : "") + ")"
+                  : ""}
+              </span>
+              {visible.length > 0 && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => setMany(visible.map((c) => c.id), !allVisible)}
+                >
+                  {allVisible
+                    ? "Tout décocher"
+                    : search
+                      ? "Cocher les candidats affichés"
+                      : "Tout cocher"}
+                </button>
+              )}
+              {picked.length > 0 && !allVisible && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => setPicked([])}
+                >
+                  Tout décocher
+                </button>
+              )}
+            </div>
+            {visible.length === 0 ? (
+              <p className="muted">Aucun candidat ne correspond à la recherche.</p>
+            ) : (
+              <div className="enroll-list">
+                {groups.map((g) => {
+                  const ids = g.items.map((c) => c.id);
+                  const done = ids.filter((id) => picked.includes(id)).length;
+                  return (
+                    <div className="enroll-group" key={g.key}>
+                      {g.label && (
+                        <div className="enroll-group-head">
+                          <strong>{g.label}</strong>
+                          <span className="m2-muted inline">
+                            {g.items.length} candidat{g.items.length > 1 ? "s" : ""}
+                            {done ? " · " + done + " coché" + (done > 1 ? "s" : "") : ""}
+                          </span>
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => setMany(ids, done < ids.length)}
+                          >
+                            {done < ids.length ? "Cocher ce groupe" : "Décocher ce groupe"}
+                          </button>
+                        </div>
+                      )}
+                      <div className="check-list">
+                        {g.items.map((c) => (
+                          <label className="m2-check" key={c.id}>
+                            <input
+                              type="checkbox"
+                              checked={picked.includes(c.id)}
+                              onChange={(e) =>
+                                setPicked((old) => toggle(old, c.id, e.target.checked))
+                              }
+                            />
+                            <span>
+                              {c.name}{" "}
+                              <small className="m2-muted inline">
+                                {[c.code, ...profileLine(c)].join(" · ")}
+                              </small>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </>
         )}
       </Group>
@@ -1955,14 +2220,13 @@ function PresenceRow({
             >
               <Field
                 label={
-                  "Pourquoi changer en « " +
+                  "Raison du changement en « " +
                   labels.presence[correcting] +
-                  " » ?"
+                  " » (facultatif)"
                 }
-                help="La présence était déjà enregistrée. Indiquez la raison de la correction : elle est conservée dans l’historique."
+                help="La présence était déjà enregistrée. Si vous indiquez une raison, elle est conservée dans l’historique."
               >
                 <input
-                  required
                   maxLength={2000}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
@@ -2010,11 +2274,10 @@ function PresenceRow({
                 }}
               >
                 <Field
-                  label="Décrire l’incident"
-                  help="Ce qui s’est passé, en quelques mots : retard, malaise, problème de salle, suspicion de fraude… La date et votre nom sont ajoutés automatiquement."
+                  label="Décrire l’incident (facultatif)"
+                  help="Facultatif : ce qui s’est passé, en quelques mots (retard, malaise, problème de salle…). La date et votre nom sont ajoutés automatiquement."
                 >
                   <textarea
-                    required
                     maxLength={4000}
                     rows={2}
                     value={text}

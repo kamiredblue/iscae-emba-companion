@@ -733,6 +733,8 @@ export async function selectionSearch(
     total,
     analyses: all.length,
     remarques: remarks,
+    /** Tous les dossiers retenus (dans la limite demandée), pour cocher une liste ailleurs. */
+    ids: scored.slice(0, Math.min(filter.limite ?? 2000, 2000)).map(({ p }) => p.id),
     items: shown.map(({ p, reasons }) => ({
       id: p.id,
       nom: p.nom,

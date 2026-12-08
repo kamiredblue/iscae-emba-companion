@@ -1,13 +1,14 @@
 import { z } from "zod";
 import type { Actor } from "./auth.ts";
 import { query, transaction } from "./db.ts";
-import { ensure } from "./errors.ts";
+import { AppError, ensure } from "./errors.ts";
 import {
   answersFor,
   applyAnswers,
   audit,
   authorized,
   definitions,
+  uploadPiece,
   writable,
 } from "./m1.ts";
 import { validatedAnswers } from "./validation.ts";
@@ -16,13 +17,18 @@ import {
   assistantProvider,
   hasStatement,
   modelAnswer,
+  modelCv,
   modelExtract,
+  modelIsLocal,
   ModelUnavailable,
   preloadModel,
   questionLanguage,
   relevantPassages,
   type Passage,
 } from "./assistant-model.ts";
+import { cvAnswers, minimizeCv, ruleCv, type CvProfile } from "../lib/cv.ts";
+import { isEmptyAnswer } from "../lib/dossier.ts";
+import { cvText } from "./pdf-text.ts";
 import {
   answerHint,
   directAnswer,
@@ -150,7 +156,7 @@ export async function resumeAssistant(actor: Actor, id: string, demo = false) {
     const session = (
       await client.query(
         `INSERT INTO session_assistee(candidature_id,question_courante) VALUES($1,$2) ON CONFLICT(candidature_id)
-      DO UPDATE SET question_courante=EXCLUDED.question_courante,modifie_le=now(),expire_le=now()+interval '24 hours' RETURNING id`,
+      DO UPDATE SET question_courante=EXCLUDED.question_courante,modifie_le=now(),expire_le=now()+interval '24 hours' RETURNING id,consentement_le`,
         [id, next?.id || null],
       )
     ).rows[0];
@@ -170,8 +176,189 @@ export async function resumeAssistant(actor: Actor, id: string, demo = false) {
       proposals,
       enabled: assistantEnabled(),
       provider: assistantProvider(demo),
+      consent: !!session.consentement_le,
+      local: modelIsLocal(),
     };
   });
+}
+/** Session du candidat propriétaire, après lecture de l’information sur ses données. */
+async function consentedSession(actor: Actor, sessionId: string) {
+  return transaction(async (client) => {
+    const session = (
+      await client.query(
+        "SELECT candidature_id,consentement_le FROM session_assistee WHERE id=$1",
+        [sessionId],
+      )
+    ).rows[0];
+    ensure(session, 404, "SESSION_INTROUVABLE", "Session introuvable.");
+    const row = await authorized(client, actor, session.candidature_id);
+    ensure(
+      actor.roles.includes("candidat") && row.candidat_id === actor.candidateId,
+      404,
+      "SESSION_INTROUVABLE",
+      "Session introuvable.",
+    );
+    ensure(
+      session.consentement_le,
+      409,
+      "INFORMATION_A_ACCEPTER",
+      "Lisez d’abord l’information sur la protection de vos données, puis acceptez-la pour utiliser l’assistant. Le formulaire reste disponible.",
+    );
+    return row;
+  });
+}
+/**
+ * Le candidat accepte (ou retire) l’information sur le traitement de ses données
+ * par l’assistant. Seule la date est conservée, avec une trace d’audit.
+ */
+export async function assistantConsent(
+  actor: Actor,
+  sessionId: string,
+  accept: boolean,
+) {
+  return transaction(async (client) => {
+    const session = (
+      await client.query(
+        "SELECT candidature_id FROM session_assistee WHERE id=$1 FOR UPDATE",
+        [sessionId],
+      )
+    ).rows[0];
+    ensure(session, 404, "SESSION_INTROUVABLE", "Session introuvable.");
+    const row = await authorized(client, actor, session.candidature_id);
+    ensure(
+      actor.roles.includes("candidat") && row.candidat_id === actor.candidateId,
+      404,
+      "SESSION_INTROUVABLE",
+      "Session introuvable.",
+    );
+    await client.query(
+      "UPDATE session_assistee SET consentement_le=CASE WHEN $2 THEN COALESCE(consentement_le,now()) END WHERE id=$1",
+      [sessionId, accept],
+    );
+    if (!accept)
+      await client.query(
+        "UPDATE proposition_assistee SET etat='rejetee' WHERE session_id=$1 AND etat='a_confirmer'",
+        [sessionId],
+      );
+    await audit(
+      client,
+      actor,
+      accept ? "assistant_information_acceptee" : "assistant_information_retiree",
+      row.id,
+    );
+    return { consent: accept };
+  });
+}
+
+/**
+ * « Commencer par mon CV » : le fichier est joint au dossier par le service M1
+ * (mêmes contrôles que le formulaire), puis son texte est lu pour proposer des
+ * réponses. Rien n’est écrit dans les réponses sans la confirmation du candidat.
+ * Le texte du CV n’est transmis qu’à un modèle installé sur le serveur, sans
+ * e-mail ni lien, et n’est ni conservé ni journalisé.
+ */
+export async function analyseCv(
+  actor: Actor,
+  sessionId: string,
+  revision: number,
+  file: File | null,
+  demo = false,
+) {
+  ensure(
+    assistantEnabled(),
+    503,
+    "ASSISTANT_DESACTIVE",
+    "Assistant désactivé. Le formulaire reste disponible.",
+  );
+  await rateLimit("assistant-cv:" + actor.id, 6);
+  const owned = await consentedSession(actor, sessionId);
+  let current = revision;
+  if (file) {
+    const [category] = await query<{ id: string }>(
+      "SELECT id FROM categorie_piece_version WHERE formulaire_version_id=$1 AND code='cv'",
+      [owned.formulaire_version_id],
+    );
+    ensure(
+      category,
+      422,
+      "CATEGORIE_INTERDITE",
+      "Ce dossier n’a pas de rubrique « CV ».",
+    );
+    current = (await uploadPiece(actor, owned.id, revision, category.id, file))
+      .revision;
+  }
+  const ctx = await transaction(async (client) => {
+    const row = await authorized(client, actor, owned.id);
+    await writable(client, actor, row, current);
+    const piece = (
+      await client.query(
+        `SELECT p.mime,p.contenu,p.nom_original FROM piece p JOIN categorie_piece_version c ON c.id=p.categorie_version_id
+        WHERE p.candidature_id=$1 AND c.code='cv' AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id)`,
+        [row.id],
+      )
+    ).rows[0];
+    ensure(piece, 422, "CV_MANQUANT", "Joignez d’abord votre CV (PDF).");
+    return {
+      row,
+      piece,
+      questions: await definitions(client, row.formulaire_version_id),
+      answers: await answersFor(client, row.id),
+    };
+  });
+  const text = await cvText(ctx.piece.contenu, ctx.piece.mime);
+  const base = { revision: current, file: ctx.piece.nom_original as string };
+  if (text.replace(/\s+/g, "").length < 40)
+    return {
+      ...base,
+      count: 0,
+      answer:
+        "Votre CV est bien joint au dossier, mais je n’arrive pas à lire son texte (image ou document scanné). Pas de souci : continuons avec quelques questions.",
+    };
+  let profile: CvProfile | null = null;
+  // Le texte n’est confié qu’à un modèle installé sur le serveur.
+  if (assistantProvider(demo) === "ollama" && modelIsLocal())
+    try {
+      profile = await modelCv(minimizeCv(text));
+    } catch (e) {
+      if (!(e instanceof ModelUnavailable)) throw e;
+    }
+  profile ??= ruleCv(text);
+  // Chaque valeur passe les contrôles M1 ; une valeur invalide est simplement écartée.
+  const values: Record<string, unknown> = {};
+  const fromCv = cvAnswers(profile, ctx.questions);
+  for (const [code, value] of Object.entries(fromCv))
+    try {
+      Object.assign(
+        values,
+        validatedAnswers(ctx.questions, { [code]: value }, false, {
+          ...ctx.answers,
+          ...fromCv,
+        }),
+      );
+    } catch {
+      // Hors format ou hors bornes : non proposée.
+    }
+  const count = Object.keys(values).length;
+  if (count)
+    await transaction(async (client) => {
+      const row = await authorized(client, actor, owned.id, true);
+      await writable(client, actor, row, current);
+      await storeProposals(
+        client,
+        sessionId,
+        row.formulaire_version_id,
+        ctx.questions,
+        current,
+        values,
+      );
+    });
+  return {
+    ...base,
+    count,
+    answer: count
+      ? `J’ai lu votre CV et préparé **${count} réponse${count > 1 ? "s" : ""}**. Vérifiez-les ci-dessous, corrigez si besoin, puis enregistrez : rien n’est écrit dans votre dossier sans votre accord.`
+      : "Votre CV est bien joint au dossier, mais je n’y ai pas trouvé d’information assez sûre pour préremplir vos réponses. Continuons avec quelques questions.",
+  };
 }
 export async function assistantMessage(
   actor: Actor,
@@ -188,6 +375,7 @@ export async function assistantMessage(
     "Assistant désactivé. Le formulaire reste disponible.",
   );
   await rateLimit("assistant:" + actor.id, 30);
+  await consentedSession(actor, sessionId);
   const simulation = assistantProvider(demo) !== "ollama";
   if (asked) {
     const direct = await directMessage(
@@ -258,8 +446,16 @@ async function directMessage(
       };
     let values: Record<string, unknown>;
     try {
-      values = validatedAnswers(questions, { [q.code]: direct.value });
-    } catch {
+      values = validatedAnswers(
+        questions,
+        { [q.code]: direct.value },
+        false,
+        await answersFor(client, row.id),
+      );
+    } catch (e) {
+      // Le message de la règle M1 explique quoi corriger (« la date doit être… »).
+      const rule =
+        e instanceof AppError && e.code.startsWith("REPONSE_") ? e.message : "";
       const bounds =
         q.type === "nombre" &&
         q.options.min !== undefined &&
@@ -269,7 +465,9 @@ async function directMessage(
       return {
         answer: reask(
           q,
-          "Cette valeur ne convient pas pour « " + q.libelle + " »" + bounds + ".",
+          rule
+            ? "Cette valeur ne convient pas. " + rule
+            : "Cette valeur ne convient pas pour « " + q.libelle + " »" + bounds + ".",
         ),
         sources: [],
         simulation,
@@ -359,7 +557,7 @@ async function modelMessage(
     const pending =
       askedQuestion(questions, asked) ??
       (await updatePending(client, row.id, row.formulaire_version_id));
-    return { row, questions, pending };
+    return { row, questions, pending, answers: await answersFor(client, row.id) };
   });
   // La syntaxe exacte « code: valeur » reste traitée sans modèle.
   const explicit = message.split(/\n|;/).some((part) => {
@@ -398,7 +596,13 @@ async function modelMessage(
   const values: Record<string, unknown> = {};
   for (const [code, value] of Object.entries(extraction.values))
     try {
-      Object.assign(values, validatedAnswers(ctx.questions, { [code]: value }));
+      Object.assign(
+        values,
+        validatedAnswers(ctx.questions, { [code]: value }, false, {
+          ...ctx.answers,
+          ...extraction.values,
+        }),
+      );
     } catch {
       // Valeur hors format ou hors bornes : non proposée.
     }
@@ -659,9 +863,7 @@ export async function confirmAssistant(
     for (const p of proposals) {
       const confirmation = confirmations.find((c) => c.id === p.id)!;
       ensure(
-        existing[p.code] === undefined ||
-          existing[p.code] === null ||
-          existing[p.code] === "" ||
+        isEmptyAnswer(existing[p.code]) ||
           JSON.stringify(existing[p.code]) ===
             JSON.stringify(confirmation.value) ||
           confirmation.replace,

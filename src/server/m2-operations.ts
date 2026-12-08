@@ -156,13 +156,7 @@ export async function savePresence(
       )
     ).rows[0];
     if (before?.statut === statut) return before;
-    if (before)
-      ensure(
-        motif.trim(),
-        422,
-        "MOTIF_REQUIS",
-        "Indiquez pourquoi vous corrigez la présence.",
-      );
+    // La raison d’une correction est facultative ; elle est gardée si elle est donnée.
     const row = (
       await c.query(
         "INSERT INTO presence(affectation_id,statut,releve_par) VALUES($1,$2,$3) ON CONFLICT(affectation_id) DO UPDATE SET statut=EXCLUDED.statut,releve_par=EXCLUDED.releve_par,releve_le=now() RETURNING *",

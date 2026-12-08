@@ -103,7 +103,13 @@ export type Plan = Session & {
   commissions: Commission[];
   creneaux: Slot[];
   affectations: Assignment[];
-  candidats: { id: string; code: string; name: string }[];
+  candidats: {
+    id: string;
+    code: string;
+    name: string;
+    /** Réponses utiles au regroupement : experience, degree, school, position, company. */
+    profil: Record<string, unknown> | null;
+  }[];
 };
 
 /** Libellés simples pour les états techniques enregistrés en base. */

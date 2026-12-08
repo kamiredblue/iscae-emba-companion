@@ -107,6 +107,32 @@ Le serveur ignore les éléments entièrement vides, refuse tout champ inconnu o
 
 Une version publiée étant immuable, `npm.cmd run db:seed` publie cette **version 2** et retire la version 1 pour les **nouveaux dossiers**. Les dossiers déjà créés (par exemple celui de Salma) restent sur leur version, sans migration automatique ; pour voir le « + », utiliser un nouveau compte ou le profil de démonstration « Nouveau candidat ». Le contenu exact des rubriques répétables du dossier officiel reste à valider par l’ISCAE (L1 §3 et §12).
 
+## Version 3 du formulaire : pièce d’identité et expérience
+
+`npm.cmd run db:seed` publie une **version 3** pour les nouveaux dossiers (les dossiers existants gardent leur version) :
+
+- **Pièce d’identité au choix** : CIN, passeport ou carte de séjour, puis le numéro correspondant (le libellé devient « Numéro de CIN », « Numéro de passeport »… selon la réponse) et une date de validité facultative. L’assistant demande d’abord quelle pièce la personne possède, puis le numéro de cette pièce.
+- **Clé unique** : le type et le numéro (en majuscules, sans espaces ni tirets) sont obligatoires et ne peuvent servir qu’à **une seule candidature déposée par campagne**, même depuis un autre compte. La réservation se fait au dépôt (table `cle_identite`, migration 010) ; un brouillon qui saisit un numéro déjà déposé est averti tout de suite. La coordination est invitée à traiter les erreurs.
+- **Alerte d’expérience** : sous 5 ans d’expérience, le formulaire, le récapitulatif et l’assistant affichent une alerte (« en l’état, votre dossier ne sera pas recevable »). L’alerte ne bloque pas le dépôt : la coordination décide. Le seuil et le message se règlent dans les options de la question (`alerteMin`).
+
+## Version 4 du formulaire : contrôles de saisie
+
+Le test de charge de 100 comptes (7 décembre 2026) a montré que la v3 acceptait un téléphone sans chiffre, une date de naissance dans le futur, une pièce expirée et un diplôme daté de 2095. `npm.cmd run db:seed` publie une **version 4** pour les nouveaux dossiers, avec ces contrôles. Le seed publie les versions manquantes **dans l’ordre** (2, 3 puis 4) : une base restée en v2 reçoit la v3 puis la v4, et un numéro de version a le même contenu sur chaque base. Lancer `npm.cmd run db:migrate` avant, pour la table `cle_identite` (migration 010).
+
+| Champ | Contrôle (option de la question) |
+| --- | --- |
+| Nom, prénom | Lettres, espaces, tirets et apostrophes (`format: "nom"`) |
+| Téléphone | 8 à 15 chiffres, « + » au début pour l’international ; espaces superflus retirés (`format: "telephone"`) |
+| Date de naissance | Entre 18 et 80 ans (`dates: { min: "aujourdhui-80a", max: "aujourdhui-18a" }`) |
+| Fin de validité de la pièce | **Obligatoire**, pas expirée, au plus 20 ans (`dates: { min: "aujourdhui", max: "aujourdhui+20a" }`) |
+| Année d’obtention du diplôme | Pas dans le futur (`anneeMax: 0`) et au moins 15 ans après la naissance (`coherenceNaissance`) |
+| Années d’expérience | Au plus l’âge moins 15 ans (`coherenceNaissance`, sens `duree`) |
+| Autres formations | Année au plus dans 5 ans (formation en cours) et 15 ans après la naissance |
+| Autres expériences | Début et fin pas dans le futur, fin pas avant le début (`apres: "debut"`) |
+| Motivation | Au moins 100 caractères **au dépôt** ; le brouillon reste libre (`minLength`) |
+
+Les règles sont dans `src/lib/controles.ts`, partagé par la page et le serveur. Le serveur fait foi : chaque enregistrement (formulaire, propositions de l’assistant confirmées, dépôt) passe par `validatedAnswers`, qui refuse avec `REPONSE_INVALIDE` ou `REPONSE_INCOHERENTE` et un message qui explique quoi corriger. Une modification est comparée aux réponses déjà enregistrées (une année de diplôme saisie après la date de naissance, par exemple). Une modification sans rapport n’est pas bloquée par une ancienne incohérence. La page affiche le même message sous le champ dès qu’on le quitte, borne les calendriers et liste au récapitulatif les réponses à corriger. L’assistant n’enregistre aucune valeur refusée par ces règles et répond avec le message de la règle. La date du jour est celle du Maroc (`Africa/Casablanca`).
+
 ## Utiliser M2 depuis le site
 
 Chaque espace tient sur **une seule page**. Partout, un petit **?** à côté d’une case explique ce qu’elle fait en mots simples (survol, clic ou clavier).
@@ -114,7 +140,7 @@ Chaque espace tient sur **une seule page**. Partout, un petit **?** à côté d�
 | Qui                          | Menu                  | Ce qu’on y fait                                                                                                                                                   |
 | ---------------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Administrateur               | **Comptes et rôles**  | Créer un évaluateur, attribuer les rôles et les campagnes, activer/désactiver un compte                                                                            |
-| Administration fonctionnelle | **Grilles et règles** | Onglet 1 : créer une grille, ajouter les critères (note min/max, poids, commentaire obligatoire), publier, créer une nouvelle version. Onglet 2 : règle de calcul |
+| Administration fonctionnelle | **Grilles et règles** | Onglet 1 : créer une grille, ajouter les critères (note min/max, poids, commentaire conseillé), publier, créer une nouvelle version. Onglet 2 : règle de calcul |
 | Coordination                 | **Concours**          | Choisir ou créer une session, puis suivre 6 étapes numérotées (voir ci-dessous). Un cadre jaune « Prochaine étape » indique toujours quoi faire                     |
 | Évaluateur                   | **Mes évaluations**   | Liste des candidats à noter → « Noter » → enregistrer (reprise possible) → valider définitivement                                                                 |
 | Candidat                     | **Mon espace**        | Dossier, statut expliqué en une phrase et section « Mes convocations » (téléchargement PDF)                                                                       |
@@ -123,9 +149,9 @@ Les 6 étapes du concours (coordination) :
 
 1. **Épreuves et jurys** : l’écrit et/ou l’oral avec leur grille de notation ; les jurys (appelés « commissions » dans le L1) et leurs membres évaluateurs.
 2. **Horaires** : jour, heure de début et de fin (heure du Maroc), salle et jury de chaque épreuve.
-3. **Candidats** : choisir un horaire, cocher un ou plusieurs dossiers recevables ; tous les membres du jury sont cochés par défaut comme évaluateurs.
+3. **Candidats** : choisir un horaire, puis cocher les dossiers recevables. Une recherche (nom, code, diplôme, poste, employeur) et **« Regrouper par »** (années d’expérience, diplôme, employeur, ou paquets de même taille pour répartir sur plusieurs horaires) rangent la liste ; **« Cocher ce groupe »** coche un groupe entier. La case **« Cocher avec l’assistant »** accepte une demande en langage courant (« au moins 10 ans d’expérience dans la banque ») et coche les dossiers correspondants : c’est une proposition à vérifier avant d’inscrire. Tous les membres du jury sont cochés par défaut comme évaluateurs.
 4. **Convocations** : « Créer les convocations manquantes » en un clic, téléchargement PDF, « Préparer les e-mails » (mise en file, aucun envoi réel).
-5. **Présences** : boutons Présent/Absent ; une correction demande une raison ; signalement d’incidents.
+5. **Présences** : boutons Présent/Absent ; la raison d’une correction et la description d’un incident sont facultatives.
 6. **Résultats** : règle de calcul en vigueur, filtres épreuve/jury/candidat, motifs d’attente, archivage et exports Excel/CSV/PDF.
 
 L’avancement de chaque étape est calculé à partir des données (coche verte). Les anciennes adresses (`/concours/:id`, `/evaluations/:id`, `/configuration/grilles…`, `/configuration/regles`, `/convocations`) redirigent vers ces pages uniques. Les codes techniques des grilles et des critères sont générés à partir des noms saisis.
@@ -134,7 +160,7 @@ Les droits sont vérifiés côté serveur à chaque opération. La coordination 
 
 Les contraintes de filiation campagne/session/épreuve/créneau sont aussi présentes en PostgreSQL. Un dossier n’est inscrit qu’une fois par épreuve. Les évaluateurs désignés doivent être actifs et membres du jury. Un horaire doit tenir dans les dates de la session ; les chevauchements de jury, de membre évaluateur et de candidat sont refusés. Une inscription peut être modifiée tant qu’aucune convocation ni évaluation validée ne la fige ; un évaluateur ayant commencé une saisie ne peut pas être retiré. Un horaire déjà utilisé ne se déplace pas directement. Ces règles conservatrices et la replanification officielle restent à valider avec l’ISCAE.
 
-La publication d’une nouvelle grille retire l’ancienne du catalogue des nouvelles épreuves, mais conserve ses critères et toutes les évaluations qui la référencent. Une épreuve déjà utilisée ne change plus de type ou de grille. Une note ou un commentaire déjà enregistré ne se modifie qu’avec une raison (le champ n’apparaît que dans ce cas) ; l’historique contient auteur, date, critère, anciennes/nouvelles valeurs et raison. Une validation exige toutes les notes dans leurs barèmes et les commentaires requis ; le bouton enregistre d’abord les changements en cours. Les validations rejouées ne créent pas de doublon ; toute modification ultérieure est refusée par l’API et par des déclencheurs SQL. La procédure de correction après validation n’est pas fournie : aucune réouverture n’est inventée.
+La publication d’une nouvelle grille retire l’ancienne du catalogue des nouvelles épreuves, mais conserve ses critères et toutes les évaluations qui la référencent. Une épreuve déjà utilisée ne change plus de type ou de grille. Une note ou un commentaire déjà enregistré peut être modifié avec une raison facultative (le champ n’apparaît que dans ce cas) ; l’historique contient auteur, date, critère, anciennes/nouvelles valeurs et raison si elle est donnée. Une validation exige toutes les notes dans leurs barèmes ; les commentaires « conseillés » ne la bloquent jamais ; le bouton enregistre d’abord les changements en cours. Les validations rejouées ne créent pas de doublon ; toute modification ultérieure est refusée par l’API et par des déclencheurs SQL. La procédure de correction après validation n’est pas fournie : aucune réouverture n’est inventée.
 
 Le seul algorithme actuellement disponible est explicitement configuré : `moyenne_ponderee_sur20`. Chaque critère est normalisé par `(note − minimum) / (maximum − minimum) × 20`, puis pondéré par son coefficient ; les évaluateurs affectés ont le même poids ; les épreuves sont pondérées par les poids publiés ; l’arrondi s’applique au total final. Une règle est **provisoire** (valeur `fictive` en base) ou **officielle** ; elle n’est officielle que si l’ISCAE fournit et approuve exactement cette procédure et sa référence. Aucun zéro d’absence, seuil éliminatoire, admission ou classement avec départage n’est déduit. Sans règle compatible, inscription, présence relevée ou note validée attendue, le total reste en attente avec le motif. Une absence bloque le total en attendant une règle officielle adaptée.
 
@@ -265,7 +291,23 @@ En mode conversation, l’assistant pose les questions du formulaire une par une
 - **Phrases complètes** (« J’ai un master en finance de l’université Hassan II, obtenu en 2018 ») : analysées par le modèle local, qui peut remplir plusieurs rubriques d’un coup.
 - **Toujours une confirmation** : chaque valeur apparaît dans la carte « À vérifier avant d’enregistrer » ; le candidat corrige, clique sur « Enregistrer » ou répond simplement « oui ». Un reçu vert montre ce qui vient d’être enregistré, puis la question suivante arrive.
 - **Réponses rapides** : boutons « Oui, je certifie », « Oui / Non », options d’une liste, « Passer cette question » (facultative) ou « Passer pour l’instant » (obligatoire, reposée à la fin). Le candidat peut aussi poser une question sur la candidature à tout moment ; l’assistant répond avec ses sources puis revient au dossier.
-- Les rubriques répétables (autres formations, autres expériences) et les pièces restent dans le formulaire ; l’assistant le rappelle à la fin.
+- **Fin du remplissage** : un bouton **« Aller vers le récapitulatif → »** affiche tout le dossier ; « ← Revenir à la conversation » ramène au fil.
+
+### Information sur la protection des données
+
+Avant le premier échange, une carte explique en mots simples ce que fait l’assistant : rien n’est enregistré sans confirmation, aucune conversation n’est conservée, l’IA tourne sur le serveur de l’application (ou est simulée), les droits d’accès, de rectification et d’opposition de la loi n° 09-08 s’appliquent, et le formulaire reste disponible. Le candidat clique sur **« J’ai compris, je commence »** (date enregistrée dans `session_assistee.consentement_le`) ou **« Je préfère le formulaire »**. Tant que l’accord n’est pas donné, le serveur refuse les messages et la lecture du CV (409). Le lien **« Retirer mon accord »** l’annule et écarte les propositions en attente.
+
+### Commencer par le CV
+
+Pour un nouveau dossier, l’assistant demande d’abord le **CV à jour** (PDF). Le fichier est joint au dossier par le service M1 des pièces, puis lu : identité, téléphone, pièce d’identité, dernier diplôme, poste et employeur actuels, autres formations et expériences, années d’expérience. Tout arrive dans la carte « À vérifier avant d’enregistrer », regroupé par rubrique : rien n’est enregistré sans confirmation. Avec le modèle local, seul le texte du CV, sans e-mails ni liens et limité à 4 000 caractères, lui est transmis ; chaque valeur rendue doit figurer dans le CV. Sans modèle (démonstration ou IA indisponible), une lecture par règles prend le relais. Un CV scanné sans texte n’est pas lu : l’assistant passe alors aux questions.
+
+### Pièces dans la conversation
+
+Le trombone ou un glisser-déposer dans la conversation ajoute des pièces : l’assistant devine la catégorie d’après le nom du fichier (« CV_… », « passeport… », « diplôme… »), le candidat la confirme ou la change, puis le fichier est rangé dans le dossier avec les mêmes contrôles de format et de poids que le formulaire. L’assistant rappelle ensuite les pièces obligatoires qui manquent.
+
+### Récapitulatif
+
+Le récapitulatif sépare les rubriques en cartes (Informations personnelles, Études et formations, Expérience professionnelle, Motivation et projet, Déclarations, Pièces), avec les valeurs en gras, un anneau d’avancement et la liste de ce qui manque. Chaque carte a un bouton **« Modifier »** pour corriger sur place puis **« Enregistrer cette rubrique »**. Les alertes (expérience insuffisante) s’affichent au-dessus du bouton de dépôt.
 
 ### Pièces du dossier
 
@@ -298,6 +340,7 @@ Fonctionnement, conforme au L2 §14 et à AGENTS.md :
 - **Remplissage du dossier** : le modèle reçoit seulement le message du candidat, la question en attente et les libellés et types des champs. Il ne reçoit ni les réponses déjà enregistrées, ni les pièces, ni d’identifiant. Sa sortie est contrainte par un schéma JSON, puis le serveur écarte tout champ hors formulaire, toute valeur absente du message, les nombres hors bornes, les dates dont le jour ou le mois n’est pas écrit, les années ambiguës, et les rubriques de texte long (motivation) ou un long message recopié hors de la question posée. Les cases de déclaration ne sont jamais proposées par le modèle : seule une réponse explicite du candidat (« oui », « Oui, je certifie ») à la déclaration affichée crée une proposition, qu’il confirme ensuite. Il reste ensuite les validations M1 habituelles.
 - **Écriture** : rien n’est enregistré sans confirmation du candidat ; le remplacement d’une valeur existante demande une confirmation explicite. Le modèle est appelé sans verrou sur le dossier ; la révision est revérifiée avant d’enregistrer les propositions (conflit 409 si le formulaire a changé entre-temps).
 - **Indisponibilité** : si Ollama est arrêté ou trop lent (`OLLAMA_TIMEOUT_MS`, 120 s par défaut), le chat l’indique et renvoie au formulaire ; la page d’aide revient aux réponses du référentiel sans modèle. Le modèle est préchargé à l’ouverture de l’assistant (premier chargement : 10 à 60 s).
+- **Lecture du CV** : écart assumé avec la règle « ne pas transmettre les pièces au modèle » (L2 §14, AGENTS.md), limité au **texte** du CV, au modèle **local**, après accord du candidat, sans e-mails ni liens ; les valeurs inventées sont écartées. À faire valider par l’ISCAE ; sinon, désactiver ce chemin et garder la lecture par règles.
 - **Confidentialité** : aucune conversation n’est stockée ni journalisée ; seules les propositions temporaires (24 h) le sont, comme avant.
 - **Réglages** : température 0 et graine fixe, pour que la même question donne toujours la même réponse ; contexte limité à 3072 jetons (`OLLAMA_NUM_CTX`) pour que le modèle tienne entièrement dans 8 Go de mémoire vidéo ; modèle gardé en mémoire 1 h après la dernière question (`OLLAMA_KEEP_ALIVE`).
 - **Performances mesurées sur ce PC** (RTX 5070 portable, 8 Go) : environ 0,5 à 2 s par réponse une fois le modèle chargé.
@@ -388,8 +431,11 @@ Les sections 12 du L1 et 15 du L2 restent applicables. Les règles suivantes son
 - Un dossier par candidat et campagne ; version conservée dès sa création. Aucune migration automatique d’un brouillon vers une nouvelle version.
 - Champs obligatoires du seed et liste de pièces simplifiés : CV et diplôme obligatoires, autres catégories facultatives, un fichier courant par catégorie, PDF/PNG/JPEG, 5 Mo. Le formulaire Word complet, rubriques répétables, recommandations séparées, exigences conditionnelles et modalités numériques de consentement/signature doivent être approuvés.
 - Calendrier en UTC en base, affiché dans le fuseau du navigateur. Écritures autorisées de l’ouverture incluse à la clôture exclue. Fuseau et horaire officiels à confirmer.
-- Transitions : `brouillon → soumis → en_verification → recevable / non_recevable`, ou `en_verification → incomplet → en_verification`. Une demande de complément motivée comporte une échéance future et autorise des corrections jusqu’à cette échéance, même après la clôture initiale. Toutes les rubriques sont alors modifiables. Ce périmètre, ces délais et les réouvertures après décision restent à valider.
-- Complétude distincte de recevabilité : aucun seuil de diplôme ou d’expérience, aucune exception ni décision d’admission n’est calculé automatiquement. La coordination décide et motive les décisions.
+- Transitions : `brouillon → soumis → en_verification → recevable / non_recevable`, ou `en_verification → incomplet → en_verification`. Une demande de complément comporte une échéance future (14 jours par défaut) et un message facultatif (texte générique par défaut) ; elle autorise des corrections jusqu’à cette échéance, même après la clôture initiale. Toutes les rubriques sont alors modifiables. Ce périmètre, ces délais et les réouvertures après décision restent à valider.
+- Complétude distincte de recevabilité : aucune décision n’est calculée automatiquement. Sous 5 ans d’expérience, une alerte s’affiche sans bloquer le dépôt ; son texte (« ne sera pas recevable ») ne tient pas compte de l’exception éventuelle prévue au L1 (R1) et doit être validé. La coordination décide ; les motifs, messages et commentaires sont tous facultatifs.
+- Contrôles de saisie (formulaire v4) : seuils fictifs à valider. Âge entre 18 et 80 ans, 15 ans d’écart minimal entre la naissance et le diplôme ou le début d’activité, téléphone de 8 à 15 chiffres, validité de 20 ans au plus et 100 caractères de motivation. Restent aussi à valider : la date de validité obligatoire, et le contrôle de la pièce à la date du jour plutôt qu’à la date des épreuves.
+- Pièce d’identité : liste des pièces acceptées (CIN, passeport, carte de séjour), unicité par type et numéro (une même personne qui change de type de pièce n’est pas détectée), message affiché en cas de doublon (il confirme qu’un numéro est déjà utilisé) et traitement des erreurs de saisie à valider.
+- Assistant de candidature : texte de l’information sur la protection des données, formalités CNDP, lecture du CV par le modèle local et durée de conservation des propositions à valider.
 - Périmètre de coordination par campagne ; accès détaillés aux champs, gestion institutionnelle des habilitations et cycle de vie des comptes à confirmer. La gestion des comptes et des rôles est disponible à l’administrateur ; les procédures d’approbation institutionnelles restent à valider.
 - Choix d’identité locale pour les essais. Vérification d’e-mail, récupération de compte, SSO éventuel, fournisseur d’envoi, HTTPS, sauvegardes/restauration, hébergement, analyse des pièces et formalités de protection des données à définir avant des comptes réels.
 - Assistant simulé ou modèle local Ollama, référentiel fictif, propositions conservées 24 h et audit minimal : durée, sources officielles, message d’information, choix du modèle, hébergement (une carte graphique est nécessaire sur le serveur), approbation du périmètre et activation pour des candidats réels à valider. Aucun service d’IA externe n’est appelé.

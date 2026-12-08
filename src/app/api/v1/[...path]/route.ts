@@ -30,6 +30,8 @@ import {
   preloadModel,
 } from "@/server/assistant-model";
 import {
+  analyseCv,
+  assistantConsent,
   assistantEnabled,
   assistantMessage,
   confirmationSchema,
@@ -396,6 +398,58 @@ async function handle(request: Request, context: Context) {
             b.message,
             await demoRequested(request),
             b.question,
+          ),
+        );
+      }
+      if (path[2] === "consentement" && method === "POST")
+        return ok(
+          await assistantConsent(
+            actor,
+            id,
+            z
+              .object({ accepte: z.boolean() })
+              .strict()
+              .parse(await json()).accepte,
+          ),
+        );
+      // CV : multipart avec un nouveau fichier, ou JSON pour relire le CV déjà joint.
+      if (path[2] === "cv" && method === "POST") {
+        if (
+          (request.headers.get("content-type") || "").startsWith(
+            "multipart/form-data",
+          )
+        ) {
+          const bytes = await limitedBody(request, 6 * 1024 * 1024);
+          const form = await new Response(new Uint8Array(bytes), {
+            headers: {
+              "Content-Type": request.headers.get("content-type") || "",
+            },
+          }).formData();
+          const file = form.get("fichier");
+          ensure(
+            file instanceof File,
+            400,
+            "FICHIER_REQUIS",
+            "Sélectionnez votre CV.",
+          );
+          return ok(
+            await analyseCv(
+              actor,
+              id,
+              revision.parse(Number(form.get("revision"))),
+              file,
+              await demoRequested(request),
+            ),
+          );
+        }
+        const b = z.object({ revision }).strict().parse(await json());
+        return ok(
+          await analyseCv(
+            actor,
+            id,
+            b.revision,
+            null,
+            await demoRequested(request),
           ),
         );
       }
