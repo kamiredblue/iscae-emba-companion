@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { identity } from "@/server/auth";
 import { AppError, ensure } from "@/server/errors";
@@ -43,6 +45,8 @@ import {
 import { selectionRequest, selectionSearch } from "@/server/selection";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+/** Attestation de RIB de l’ISCAE (hors du dossier public : servie aux comptes connectés). */
+const RIB = join(process.cwd(), "ressources/rib-iscae.pdf");
 type Context = { params: Promise<{ path: string[] }> };
 async function limitedBody(request: Request, maximum: number) {
   ensure(
@@ -148,6 +152,16 @@ async function handle(request: Request, context: Context) {
     const m2Response = await handleM2(request, path, actor, json, ok);
     if (m2Response) return m2Response;
     if (route === "me" && method === "GET") return ok(actor);
+    // Attestation de RIB de l’ISCAE (frais de dossier) : comptes connectés seulement.
+    if (route === "frais/rib" && method === "GET")
+      return new Response(new Uint8Array(await readFile(RIB)), {
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Disposition": 'inline; filename="rib-iscae.pdf"',
+          "Cache-Control": "private, max-age=3600",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
     // Assistant de sélection de la coordination (filtres expliqués, aucune décision).
     if (route === "selection/assistant" && method === "POST") {
       await rateLimit("selection:" + actor.id, 40);
@@ -251,6 +265,7 @@ async function handle(request: Request, context: Context) {
           q: z.string().max(100).optional(),
           limit: z.coerce.number().int().min(1).max(100).default(30),
           cursor: uuid.optional(),
+          campagneId: uuid.optional(),
         })
         .parse(Object.fromEntries(new URL(request.url).searchParams));
       return ok(await m1.listApplications(actor, input));
@@ -373,6 +388,10 @@ async function handle(request: Request, context: Context) {
           .strict()
           .parse(await json());
         return ok(await m1.verifyPiece(actor, id, b.etat, b.commentaire));
+      }
+      if (path[2] === "retrait" && method === "POST") {
+        const b = z.object({ revision }).strict().parse(await json());
+        return ok(await m1.withdrawPiece(actor, id, b.revision));
       }
     }
     if (path[0] === "assistant" && path.length === 3) {

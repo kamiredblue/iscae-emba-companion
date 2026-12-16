@@ -60,7 +60,7 @@ export async function listAccounts(
 export async function adminCampaigns(actor: Actor) {
   requireAdmin(actor);
   return query(
-    "SELECT id,code,libelle FROM campagne ORDER BY ouverture DESC,id",
+    "SELECT id,code,COALESCE('Session '||annee,libelle) AS libelle FROM campagne ORDER BY annee DESC NULLS LAST,ouverture DESC,id",
   );
 }
 async function validateCampaigns(client: PoolClient, ids: string[]) {

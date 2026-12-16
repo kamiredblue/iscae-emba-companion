@@ -1,8 +1,9 @@
 export const roleLabels = {
   candidat: "Candidat",
-  coordination: "Coordination EMBA",
-  evaluateur: "Évaluateur",
-  admin_fonctionnel: "Administration fonctionnelle",
+  coordination: "Coordination Concours",
+  evaluateur: "Jury Oral",
+  correcteur_ecrit: "Évaluateur épreuve écrite",
+  admin_fonctionnel: "Responsable pédagogique Executive MBA",
   admin_technique: "Administrateur",
 } as const;
 export type Role = keyof typeof roleLabels;

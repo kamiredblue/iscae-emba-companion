@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { hashPassword } from "better-auth/crypto";
 import { randomUUID } from "node:crypto";
 import { seedM2 } from "./seed-m2.mjs";
+import { SECTEURS, seedDemo } from "./seed-demo.mjs";
 if (
   process.env.DEMO_SEED_ENABLED !== "true" ||
   process.env.NODE_ENV === "production"
@@ -284,6 +285,49 @@ const categoriesV3 = categories.map((c) =>
     ? ["identite", "Copie de la pièce d’identité (CIN, passeport ou carte de séjour)", false]
     : c,
 );
+/*
+ * Version 5 (sessions annuelles, décembre 2026) : sexe (statistiques et équilibre des
+ * jurys), secteur d’activité, motivation écrite OU lettre en PDF, justificatif de
+ * paiement des frais de dossier (1 000 DH, non remboursables) obligatoire et
+ * suppression de la note de synthèse. Règles proposées, à valider par l’ISCAE.
+ */
+const sexe = ["sexe", "Sexe", "Identité", "choix", true, { choix: ["Femme", "Homme"] }];
+const secteur = ["secteur", "Secteur d’activité de l’employeur", "Expérience", "choix", true, { choix: SECTEURS }];
+const questionsV5 = questionsV4.flatMap((q) =>
+  q[0] === "prenom"
+    ? [q, sexe]
+    : q[0] === "company"
+      ? [q, secteur]
+      : q[0] === "motivation"
+        ? [[q[0], "Motivation et projet professionnel (ou lettre en PDF)", q[2], q[3], false, { ...q[5], ouPiece: "motivation" }]]
+        : [q],
+);
+const categoriesV5 = [
+  ...categoriesV3
+    .filter((c) => c[0] !== "synthese")
+    .map((c) =>
+      c[0] === "motivation" ? ["motivation", "Lettre de motivation (PDF, si vous ne l’écrivez pas)", false] : c,
+    ),
+  ["paiement", "Justificatif de paiement des frais de dossier (1 000 DH, non remboursables)", true],
+];
+/*
+ * Version 6 (décembre 2026) : plusieurs attestations de travail (une par employeur),
+ * motivation obligatoire au choix, écrite ou en lettre jointe. Le 4e élément d’une
+ * catégorie indique qu’elle accepte plusieurs fichiers. Règles proposées, à valider
+ * par l’ISCAE.
+ */
+const questionsV6 = questionsV5.map((q) =>
+  q[0] === "motivation" ? [q[0], "Motivation et projet professionnel", ...q.slice(2)] : q,
+);
+const categoriesV6 = categoriesV5.map((c) =>
+  c[0] === "travail"
+    ? ["travail", "Attestations de travail", false, true]
+    : c[0] === "motivation"
+      ? ["motivation", "Lettre de motivation", false]
+      : c,
+);
+/** Valeurs d’une catégorie de pièce pour l’insertion : code, libellé, obligatoire, plusieurs fichiers. */
+const categoryRow = (q) => [q[0], q[1], q[2], q[3] === true];
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_ADMIN_URL || process.env.DATABASE_URL,
@@ -294,17 +338,25 @@ try {
   await c.query("SELECT pg_advisory_xact_lock(861305)");
   const accounts = [
     ["salma@example.test", "Salma El Amrani", "candidat"],
-    ["youssef@example.test", "Youssef Benali", "candidat"],
-    ["coordination@example.test", "Nora · Coordination EMBA", "coordination"],
+    ["coordination@example.test", "Nora · Coordination Concours", "coordination"],
     ["admin@example.test", "Administrateur ISCAE", "admin_technique"],
     [
       "fonctionnel@example.test",
-      "Lina · Administration fonctionnelle",
+      "Lina · Responsable pédagogique Executive MBA",
       "admin_fonctionnel",
     ],
-    ["evaluateur@example.test", "Hicham · Évaluateur fictif", "evaluateur"],
-    ["evaluateur2@example.test", "Sara · Évaluatrice fictive", "evaluateur"],
-    ["concours@example.test", "Amal Fictive · Recette concours", "candidat"],
+    // Jury Oral : le compte « Jury A » préside le jury A (il saisit les notes de l’oral)…
+    ["jury-a@example.test", "Jury A", "evaluateur"],
+    ["jury-b@example.test", "Jury B", "evaluateur"],
+    ["jury-c@example.test", "Jury C", "evaluateur"],
+    ["jury-d@example.test", "Jury D", "evaluateur"],
+    // … les autres membres assistent aux entretiens.
+    ["evaluateur@example.test", "Hicham · Jury Oral", "evaluateur"],
+    ["evaluateur2@example.test", "Sara · Jury Oral", "evaluateur"],
+    ["evaluateur3@example.test", "Meryem · Jury Oral", "evaluateur"],
+    ["evaluateur4@example.test", "Omar · Jury Oral", "evaluateur"],
+    ["correcteur@example.test", "Karim · Évaluateur épreuve écrite", "correcteur_ecrit"],
+    ["concours@example.test", "Amal Fictive", "candidat"],
   ];
   const ids = {};
   const passwordHash = await hashPassword("00000000");
@@ -337,6 +389,9 @@ try {
         );
     }
     ids[email] = user.id;
+    // Libellés du personnel mis à jour (Coordination Concours, Jury Oral…).
+    if (existed && role !== "candidat")
+      await c.query('UPDATE "user" SET name=$2 WHERE id=$1 AND name<>$2', [user.id, name]);
     await c.query("INSERT INTO compte(id) VALUES($1) ON CONFLICT DO NOTHING", [
       user.id,
     ]);
@@ -351,12 +406,14 @@ try {
       );
   }
   let campaign = (
-    await c.query("SELECT id FROM campagne WHERE code='ESSAI-M1'")
+    await c.query(
+      "SELECT id,code FROM campagne WHERE annee='2026/2027' OR (code='ESSAI-M1' AND annee IS NULL) ORDER BY annee NULLS LAST LIMIT 1",
+    )
   ).rows[0];
   if (!campaign)
     campaign = (
       await c.query(
-        "INSERT INTO campagne(code,libelle,ouverture,cloture) VALUES('ESSAI-M1','Executive MBA · Campagne fictive M1',now()-interval '1 day',now()+interval '365 days') RETURNING id",
+        "INSERT INTO campagne(code,libelle,annee,ouverte,ouverture,cloture) VALUES('2026-2027','Session 2026/2027','2026/2027',true,'2026-09-01T09:00:00+01:00','2027-08-31T23:59:00+01:00') RETURNING id,code",
       )
     ).rows[0];
   await c.query(
@@ -383,8 +440,8 @@ try {
       );
     for (const q of categories)
       await c.query(
-        "INSERT INTO categorie_piece_version(formulaire_version_id,code,libelle,obligatoire,formats,max_octets) VALUES($1,$2,$3,$4,$5,5242880)",
-        [form.id, ...q, ["application/pdf", "image/png", "image/jpeg"]],
+        "INSERT INTO categorie_piece_version(formulaire_version_id,code,libelle,obligatoire,multiple,formats,max_octets) VALUES($1,$2,$3,$4,$5,$6,5242880)",
+        [form.id, ...categoryRow(q), ["application/pdf", "image/png", "image/jpeg"]],
       );
     await c.query(
       "UPDATE formulaire_version SET etat='publie',publie_le=now() WHERE id=$1",
@@ -394,7 +451,7 @@ try {
   const sources = [
     [
       "demo:pieces",
-      "CV et copie du diplôme sont obligatoires dans cette campagne fictive. Les autres catégories sont facultatives pour les essais. Formats : PDF, PNG, JPEG, 5 Mo maximum par fichier.",
+      "CV, copie du diplôme et justificatif de paiement des frais de dossier (1 000 DH, non remboursables) sont obligatoires dans cette campagne fictive. La motivation peut être écrite dans le formulaire ou jointe en PDF : l’un ou l’autre suffit. Les autres catégories sont facultatives pour les essais. Formats : PDF, PNG, JPEG, 5 Mo maximum par fichier.",
     ],
     [
       "demo:recevabilite",
@@ -412,7 +469,7 @@ try {
       "INSERT INTO source_assistant(campagne_id,titre,reference,version,contenu,approuve,publie_le) VALUES($1,'Référentiel fictif de recette · non officiel',$2,'essai-2',$3,true,now()) ON CONFLICT(campagne_id,reference) DO UPDATE SET contenu=EXCLUDED.contenu,version=EXCLUDED.version WHERE source_assistant.version<>EXCLUDED.version OR source_assistant.contenu<>EXCLUDED.contenu",
       [campaign.id, reference, contenu],
     );
-  await seedM2(c, ids, campaign, form);
+  const oralGridId = await seedM2(c, ids);
   /*
    * Versions suivantes du formulaire, publiées dans l’ordre si la version publiée ne
    * les contient pas encore : un numéro de version a ainsi le même contenu sur chaque
@@ -437,6 +494,19 @@ try {
       categories: categoriesV3,
       summary: "contrôles de saisie",
     },
+    {
+      marker: "code='sexe'",
+      questions: questionsV5,
+      categories: categoriesV5,
+      summary: "sexe, secteur, motivation ou lettre, justificatif de paiement",
+    },
+    {
+      check:
+        "SELECT 1 FROM categorie_piece_version WHERE formulaire_version_id=$1 AND code='travail' AND multiple",
+      questions: questionsV6,
+      categories: categoriesV6,
+      summary: "plusieurs attestations de travail, motivation écrite ou lettre jointe",
+    },
   ];
   for (const version of versions) {
     const published = (
@@ -449,7 +519,8 @@ try {
       published &&
       (
         await c.query(
-          `SELECT 1 FROM question_version WHERE formulaire_version_id=$1 AND ${version.marker}`,
+          version.check ??
+            `SELECT 1 FROM question_version WHERE formulaire_version_id=$1 AND ${version.marker}`,
           [published.id],
         )
       ).rows[0];
@@ -467,8 +538,8 @@ try {
       );
     for (const q of version.categories)
       await c.query(
-        "INSERT INTO categorie_piece_version(formulaire_version_id,code,libelle,obligatoire,formats,max_octets) VALUES($1,$2,$3,$4,$5,5242880)",
-        [next.id, ...q, ["application/pdf", "image/png", "image/jpeg"]],
+        "INSERT INTO categorie_piece_version(formulaire_version_id,code,libelle,obligatoire,multiple,formats,max_octets) VALUES($1,$2,$3,$4,$5,$6,5242880)",
+        [next.id, ...categoryRow(q), ["application/pdf", "image/png", "image/jpeg"]],
       );
     if (published)
       await c.query("UPDATE formulaire_version SET etat='retire' WHERE id=$1", [
@@ -486,18 +557,22 @@ try {
         "). Les dossiers existants gardent leur version.",
     );
   }
+  const demo = await seedDemo(c, { ids, passwordHash, campaign, oralGridId });
   await c.query("COMMIT");
   console.log("Jeu fictif chargé sans effacer les dossiers existants.");
   console.log(
-    "Comptes : salma@example.test, youssef@example.test, coordination@example.test",
+    `Sessions ${demo.sessions.join(" et ")} : ${demo.created} dossier(s) fictif(s) créé(s).`,
   );
   console.log(
-    "Administration : admin@example.test (gestion des comptes et habilitations)",
+    "Comptes : salma@example.test (brouillon), concours@example.test (présélectionnée), coordination@example.test",
+  );
+  console.log(
+    "Responsable pédagogique : fonctionnel@example.test · Jury Oral : jury-a@ à jury-d@example.test (présidents), evaluateur@ à evaluateur4@example.test",
+  );
+  console.log(
+    "Évaluateur épreuve écrite : correcteur@example.test · Administration : admin@example.test",
   );
   console.log("Mot de passe fictif commun : 00000000");
-  console.log(
-    "M2 : fonctionnel@example.test, evaluateur@example.test, evaluateur2@example.test, concours@example.test (dossier recevable fictif)",
-  );
 } catch (e) {
   await c.query("ROLLBACK");
   throw e;

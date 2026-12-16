@@ -31,7 +31,10 @@ const questionHelp: Record<string, string> = {
     "L’intitulé de votre poste actuel. Exemple : Responsable financier.",
   company: "Le nom de l’entreprise où vous travaillez aujourd’hui.",
   motivation:
-    "Expliquez en quelques lignes pourquoi vous voulez suivre cet Executive MBA et ce que vous voulez en faire. Au moins 100 caractères pour déposer le dossier.",
+    "Expliquez pourquoi vous voulez suivre cet Executive MBA et ce que vous voulez en faire (au moins 100 caractères). Vous préférez envoyer une lettre ? Laissez ce champ vide et joignez votre lettre de motivation en PDF dans « Pièces » : l’un ou l’autre suffit.",
+  sexe: "Indiquez Femme ou Homme. Cette information sert uniquement aux statistiques et à équilibrer la composition des jurys.",
+  secteur:
+    "Le secteur d’activité de votre employeur actuel. Choisissez « Autre » s’il n’est pas dans la liste.",
   exactitude:
     "Obligatoire pour déposer : vous confirmez que vos réponses sont vraies.",
   communication:
@@ -373,6 +376,9 @@ export function AnswerValue({
 }
 
 export function displayValue(value: unknown) {
+  // Date enregistrée (AAAA-MM-JJ) : affichée comme on l’écrit, 12/05/1986.
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value))
+    return value.split("-").reverse().join("/");
   return value === null || value === undefined || value === ""
     ? "Non renseigné"
     : typeof value === "boolean"

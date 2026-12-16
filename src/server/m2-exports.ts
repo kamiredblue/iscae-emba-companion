@@ -1,7 +1,7 @@
 import PDFDocument from "pdfkit";
 import { join } from "node:path";
 import type { Actor } from "./auth.ts";
-import { transaction } from "./db.ts";
+import { query, transaction } from "./db.ts";
 import { traceM2 } from "./m2-access.ts";
 import { results, type ResultFilters } from "./m2-results.ts";
 import { readConvocation } from "./m2-operations.ts";
@@ -13,12 +13,14 @@ import {
 } from "./results-export.ts";
 export { csvCell } from "./results-export.ts";
 import QRCode from "qrcode";
+import { convocationReference } from "./convocation-content.ts";
 import {
-  ACCUEIL_MINUTES,
-  consignes as defaultConsignes,
-  convocationReference,
-  documentsAPresenter,
-} from "./convocation-content.ts";
+  COULEURS,
+  fillContent,
+  withDefaults,
+  type ModeleConvocation,
+} from "../lib/modeles.ts";
+import { hour, longDay } from "./mail-templates.ts";
 
 export function attachment(bytes: Buffer, type: string, name: string) {
   return new Response(new Uint8Array(bytes), {
@@ -35,28 +37,25 @@ const fontFile = (weight: number) =>
   join(FONTS, "noto-sans-latin-" + weight + "-normal.woff");
 // Logo officiel du Groupe ISCAE (bleu et or), détouré pour le papier blanc.
 const LOGO_PRINT = join(process.cwd(), "public/brand/iscae-logo-print.png");
-const NAVY = "#0c1a3a",
-  GOLD = "#caa51e",
-  GOLD_DARK = "#8a6a17",
-  INK = "#17233d",
+const INK = "#17233d",
   MUTED = "#5a687d",
-  CREAM = "#fcf5e4",
-  CREAM_BORDER = "#e7cf8a",
   LINE = "#dde4ed";
 type ConvocationSnapshot = {
   candidat: string;
   candidat_code: string;
   campagne: string;
   session: string;
+  annee?: string | null;
   epreuve: string;
   type: string;
   debut: string;
   fin: string;
   lieu: string;
-  commission: string;
   objet: string;
   corps: string;
   modele_version: number;
+  /** Modèle (textes déjà personnalisés) figé avec la convocation. */
+  modele?: ModeleConvocation;
   reference?: string;
   accueil_minutes?: number;
   documents?: string[];
@@ -77,12 +76,30 @@ const longDate = (v: string | Date) =>
 const hourMinute = (v: string | Date) =>
   casablanca(v, { hour: "2-digit", minute: "2-digit" });
 
+/** Modèle d’une convocation : celui figé avec elle, sinon le texte par défaut. */
+function modelOf(d: ConvocationSnapshot): ModeleConvocation {
+  if (d.modele) return d.modele;
+  const base = withDefaults(d.type === "oral" ? "convocation_oral" : "convocation_ecrit", null);
+  return {
+    ...base,
+    introduction: d.corps || base.introduction,
+    documents: d.documents ?? base.documents,
+    consignes: d.consignes ?? base.consignes,
+    accueilMinutes: d.accueil_minutes ?? base.accueilMinutes,
+  };
+}
+
 function renderConvocation(
   d: ConvocationSnapshot,
   numero: number,
   issuedAt: string,
   demo: boolean,
 ) {
+  const m = modelOf(d);
+  const C = COULEURS[m.couleur] ?? COULEURS.or;
+  const big = m.police === "grande" ? 1 : 0;
+  const align = m.alignement === "gauche" ? "left" : "justify";
+  const oral = d.type === "oral";
   return new Promise<Buffer>((resolve, reject) => {
     const reference =
       d.reference || convocationReference(d.candidat_code, d.debut, numero);
@@ -90,7 +107,7 @@ function renderConvocation(
       size: "A4",
       margin: 0,
       info: {
-        Title: "Convocation Executive MBA · " + reference,
+        Title: m.titre + " Executive MBA · " + reference,
         Author: "Groupe ISCAE · Executive MBA",
         Subject: d.objet,
       },
@@ -107,15 +124,21 @@ function renderConvocation(
       M = 50,
       inner = W - 2 * M;
 
-    // En-tête : bande dorée, logo officiel, mention Executive MBA.
-    doc.rect(0, 0, W, 6).fill(GOLD);
-    doc.image(LOGO_PRINT, M, 28, { width: 120 });
+    // En-tête : bande de couleur, logo (facultatif), titre du modèle.
+    doc.rect(0, 0, W, 6).fill(C.accent);
+    if (m.logo) doc.image(LOGO_PRINT, M, 28, { width: 120 });
+    else
+      doc
+        .font("bold")
+        .fontSize(13)
+        .fillColor(C.principal)
+        .text("GROUPE ISCAE", M, 44, { characterSpacing: 2 });
     const tx = 240,
       tw = W - M - tx;
     doc
       .font("bold")
       .fontSize(9)
-      .fillColor(GOLD_DARK)
+      .fillColor(C.accentFonce)
       .text("EXECUTIVE MBA", tx, 34, {
         width: tw,
         align: "right",
@@ -124,24 +147,28 @@ function renderConvocation(
     doc
       .font("bold")
       .fontSize(27)
-      .fillColor(NAVY)
-      .text("Convocation", tx, 50, { width: tw, align: "right" });
-    doc
-      .font("regular")
-      .fontSize(12.5)
-      .fillColor(NAVY)
-      .text("au concours d’entrée", tx, 86, { width: tw, align: "right" });
+      .fillColor(C.principal)
+      .text(m.titre, tx, 50, { width: tw, align: "right" });
+    if (m.sousTitre)
+      doc
+        .font("regular")
+        .fontSize(12.5)
+        .fillColor(C.principal)
+        .text(m.sousTitre, tx, doc.y + 2, { width: tw, align: "right" });
     doc
       .font("regular")
       .fontSize(8.5)
       .fillColor(MUTED)
-      .text(d.campagne, tx, 106, { width: tw, align: "right" });
-    let y = 130;
+      .text(d.annee ? "Session " + d.annee : d.campagne, tx, doc.y + 2, {
+        width: tw,
+        align: "right",
+      });
+    let y = Math.max(130, doc.y + 10);
     doc
       .moveTo(M, y)
       .lineTo(W - M, y)
       .lineWidth(1.4)
-      .strokeColor(GOLD)
+      .strokeColor(C.accent)
       .stroke();
 
     // Référence et date d’édition.
@@ -149,7 +176,7 @@ function renderConvocation(
     doc
       .font("semibold")
       .fontSize(9)
-      .fillColor(NAVY)
+      .fillColor(C.principal)
       .text("Référence : " + reference, M, y, { width: inner / 2 });
     doc
       .font("regular")
@@ -170,7 +197,7 @@ function renderConvocation(
     doc
       .font("bold")
       .fontSize(16)
-      .fillColor(NAVY)
+      .fillColor(C.principal)
       .text(d.candidat, M, doc.y + 3, { width: inner });
     doc
       .font("regular")
@@ -178,50 +205,45 @@ function renderConvocation(
       .fillColor(INK)
       .text("Identifiant candidat : " + d.candidat_code, M, doc.y + 2);
 
-    // Texte du modèle publié (versionné en base).
+    // Texte du modèle.
     doc
       .font("regular")
-      .fontSize(10.5)
+      .fontSize(10.5 + big)
       .fillColor(INK)
-      .text(d.corps.replace(/'/g, "’"), M, doc.y + 12, {
+      .text(m.introduction.replace(/'/g, "’"), M, doc.y + 12, {
         width: inner,
         lineGap: 3,
-        align: "justify",
+        align,
       });
 
-    // Encadré « Votre épreuve ».
-    const accueil = d.accueil_minutes ?? ACCUEIL_MINUTES;
+    // Encadré « Votre épreuve » : jamais de jury (anonymat).
+    const accueil = m.accueilMinutes;
     const welcome = new Date(new Date(d.debut).getTime() - accueil * 60000);
     const rows: [string, string][] = [
       ["Épreuve", d.epreuve],
       ["Date", longDate(d.debut)],
-      [
-        "Horaire",
-        "de " +
-          hourMinute(d.debut) +
-          " à " +
-          hourMinute(d.fin) +
-          " (heure du Maroc)",
-      ],
-      [
-        "Accueil",
-        "à partir de " +
-          hourMinute(welcome) +
-          ", soit " +
-          accueil +
-          " minutes avant le début",
-      ],
-      ["Lieu", d.lieu],
-      ...(d.type === "oral"
-        ? ([["Jury", d.commission]] as [string, string][])
+      oral
+        ? ["Heure de passage", hourMinute(d.debut) + " (heure du Maroc)"]
+        : [
+            "Horaire",
+            "de " + hourMinute(d.debut) + " à " + hourMinute(d.fin) + " (heure du Maroc)",
+          ],
+      ...(accueil > 0
+        ? ([
+            [
+              "Accueil",
+              "à partir de " + hourMinute(welcome) + ", soit " + accueil + " minutes avant",
+            ],
+          ] as [string, string][])
         : []),
+      ["Lieu", d.lieu],
       ["Session", d.session],
     ];
     const pad = 15,
-      labelW = 92,
+      labelW = 100,
       valueX = M + pad + labelW,
       valueW = inner - 2 * pad - labelW;
-    doc.font("bold").fontSize(11);
+    doc.font("bold").fontSize(11 + big);
     const rowHeights = rows.map(
       ([, v]) => Math.max(doc.heightOfString(v, { width: valueW }), 14) + 4,
     );
@@ -230,16 +252,13 @@ function renderConvocation(
     doc
       .roundedRect(M, cardY, inner, cardH, 8)
       .lineWidth(1)
-      .fillAndStroke(CREAM, CREAM_BORDER);
+      .fillAndStroke(C.fond, C.bordure);
     doc
       .font("bold")
       .fontSize(8.5)
-      .fillColor(GOLD_DARK)
+      .fillColor(C.accentFonce)
       .text(
-        "VOTRE ÉPREUVE · " +
-          (d.type === "oral"
-            ? "ENTRETIEN ORAL DEVANT UN JURY"
-            : "ÉPREUVE ÉCRITE SUR TABLE"),
+        "VOTRE ÉPREUVE · " + (oral ? "ENTRETIEN ORAL" : "ÉPREUVE ÉCRITE SUR TABLE"),
         M + pad,
         cardY + pad,
         { characterSpacing: 1.6 },
@@ -253,8 +272,8 @@ function renderConvocation(
         .text(label, M + pad, y + 1.5, { width: labelW - 8 });
       doc
         .font("bold")
-        .fontSize(11)
-        .fillColor(NAVY)
+        .fontSize(11 + big)
+        .fillColor(C.principal)
         .text(value, valueX, y, { width: valueW });
       y += rowHeights[i];
     });
@@ -264,17 +283,18 @@ function renderConvocation(
       colW = (inner - gap) / 2,
       top = cardY + cardH + 16;
     const list = (title: string, items: string[], x: number) => {
+      if (!items.length) return top;
       doc
         .font("bold")
-        .fontSize(10.5)
-        .fillColor(NAVY)
+        .fontSize(10.5 + big)
+        .fillColor(C.principal)
         .text(title, x, top, { width: colW });
       let ly = doc.y + 5;
       for (const item of items) {
-        doc.font("bold").fontSize(9).fillColor(GOLD).text("•", x, ly);
+        doc.font("bold").fontSize(9 + big).fillColor(C.accent).text("•", x, ly);
         doc
           .font("regular")
-          .fontSize(9)
+          .fontSize(9 + big)
           .fillColor(INK)
           .text(item, x + 12, ly, { width: colW - 12, lineGap: 1.2 });
         ly = doc.y + 4;
@@ -282,16 +302,8 @@ function renderConvocation(
       return ly;
     };
     const bottom = Math.max(
-      list(
-        "À présenter le jour de l’épreuve",
-        d.documents ?? documentsAPresenter,
-        M,
-      ),
-      list(
-        "Consignes",
-        d.consignes ?? defaultConsignes(d.type),
-        M + colW + gap,
-      ),
+      list("À présenter le jour de l’épreuve", m.documents, M),
+      list("Consignes", m.consignes, M + colW + gap),
     );
 
     // Contact et code de vérification, en bas de page.
@@ -306,40 +318,40 @@ function renderConvocation(
       .lineWidth(0.8)
       .strokeColor(LINE)
       .stroke();
-    const qrSize = 64,
+    const qrSize = m.qr ? 64 : 0,
       qrX = W - M - qrSize,
-      qrY = blockY + 14;
-    doc
-      .font("bold")
-      .fontSize(10)
-      .fillColor(NAVY)
-      .text("Une question ?", M, blockY + 16, { width: inner - qrSize - 30 });
-    doc
-      .font("regular")
-      .fontSize(9)
-      .fillColor(INK)
-      .text(
-        "Coordination Executive MBA · Groupe ISCAE\nKm 9,5 Route de Nouasseur, BP 8114, Casablanca\nÉcrivez à la coordination depuis votre espace candidat sur le portail.",
-        M,
-        doc.y + 4,
-        { width: inner - qrSize - 30, lineGap: 2 },
-      );
-    const qr = QRCode.create(reference, { errorCorrectionLevel: "M" });
-    const n = qr.modules.size,
-      cell = qrSize / n;
-    for (let r = 0; r < n; r++)
-      for (let c = 0; c < n; c++)
-        if (qr.modules.get(r, c))
-          doc.rect(qrX + c * cell, qrY + r * cell, cell + 0.02, cell + 0.02);
-    doc.fill(NAVY);
-    doc
-      .font("regular")
-      .fontSize(7)
-      .fillColor(MUTED)
-      .text("Code de vérification", qrX - 20, qrY + qrSize + 4, {
-        width: qrSize + 40,
-        align: "center",
-      });
+      qrY = blockY + 14,
+      textW = inner - (m.qr ? qrSize + 30 : 0);
+    if (m.contact) {
+      doc
+        .font("bold")
+        .fontSize(10)
+        .fillColor(C.principal)
+        .text("Une question ?", M, blockY + 16, { width: textW });
+      doc
+        .font("regular")
+        .fontSize(9)
+        .fillColor(INK)
+        .text(m.contact, M, doc.y + 4, { width: textW, lineGap: 2 });
+    }
+    if (m.qr) {
+      const qr = QRCode.create(reference, { errorCorrectionLevel: "M" });
+      const n = qr.modules.size,
+        cell = qrSize / n;
+      for (let r = 0; r < n; r++)
+        for (let c = 0; c < n; c++)
+          if (qr.modules.get(r, c))
+            doc.rect(qrX + c * cell, qrY + r * cell, cell + 0.02, cell + 0.02);
+      doc.fill(C.principal);
+      doc
+        .font("regular")
+        .fontSize(7)
+        .fillColor(MUTED)
+        .text("Code de vérification", qrX - 20, qrY + qrSize + 4, {
+          width: qrSize + 40,
+          align: "center",
+        });
+    }
 
     // Pied de page.
     const footY = H - 34;
@@ -367,8 +379,7 @@ function renderConvocation(
       .text(
         "Document personnel et nominatif · Convocation n° " +
           numero +
-          " · modèle v" +
-          d.modele_version,
+          (d.modele_version ? " · modèle v" + d.modele_version : " · aperçu du modèle"),
         M,
         footY + 8,
         { width: inner / 2 },
@@ -385,7 +396,7 @@ function renderConvocation(
       doc
         .font("bold")
         .fontSize(58)
-        .fillColor(NAVY)
+        .fillColor(C.principal)
         .fillOpacity(0.06)
         .text("DÉMONSTRATION", -150, H / 2 - 36, {
           width: W + 300,
@@ -396,6 +407,44 @@ function renderConvocation(
     }
     doc.end();
   });
+}
+
+/** Aperçu d’un modèle de convocation avec un candidat d’exemple. */
+export function convocationPreview(
+  code: "convocation_ecrit" | "convocation_oral",
+  contenu: ModeleConvocation,
+  values: Record<string, string>,
+) {
+  const oral = code === "convocation_oral";
+  const debut = oral ? "2027-01-23T10:30:00+01:00" : "2027-01-16T09:00:00+01:00";
+  const fin = oral ? "2027-01-23T11:00:00+01:00" : "2027-01-16T12:00:00+01:00";
+  const modele = fillContent(contenu, {
+    ...values,
+    date: longDay(debut).toLowerCase(),
+    heure: hour(debut),
+  });
+  return renderConvocation(
+    {
+      candidat: values.nom,
+      candidat_code: values.code,
+      campagne: "Session " + values.annee,
+      session: values.session,
+      annee: values.annee,
+      epreuve: oral ? "Entretien oral" : "Épreuve écrite",
+      type: oral ? "oral" : "ecrit",
+      debut,
+      fin,
+      lieu: values.lieu,
+      objet: modele.mailObjet,
+      corps: modele.introduction,
+      modele_version: 0,
+      modele,
+      reference: convocationReference(values.code, debut, 1),
+    },
+    1,
+    new Date().toISOString(),
+    true,
+  );
 }
 /** PDF d’une convocation enregistrée (téléchargement ou pièce jointe de l’e-mail). */
 export function convocationBuffer(
@@ -447,7 +496,16 @@ export async function exportResults(
   filters: ResultFilters,
 ) {
   const data = await results(actor, id, filters);
-  const prepared = prepareResults(data, filters);
+  // Décisions déjà prises : elles remplissent la colonne « Décision » de l’Excel.
+  const decisions = Object.fromEntries(
+    (
+      await query<{ candidature_id: string; decision: "admis" | "non_admis" }>(
+        "SELECT candidature_id,decision FROM admission WHERE session_id=$1",
+        [id],
+      )
+    ).map((r) => [r.candidature_id, r.decision]),
+  );
+  const prepared = prepareResults({ ...data, decisions }, filters);
   const rows = prepared.rows;
   let bytes: Buffer, type: string;
   if (format === "csv") {

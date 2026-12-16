@@ -9,12 +9,19 @@ const nextConfig: NextConfig = {
       "./node_modules/@fontsource/noto-sans/files/noto-sans-latin-600-normal.woff",
       "./node_modules/@fontsource/noto-sans/files/noto-sans-latin-700-normal.woff",
       "./public/brand/iscae-logo-print.png",
+      "./ressources/rib-iscae.pdf",
     ],
   },
   // Allows an isolated production check while a local development server runs.
   distDir: process.env.NEXT_DIST_DIR || ".next",
   // Conserver les consignes du dépôt sans ajout automatique par Next.js.
   agentRules: false,
+  experimental: {
+    // Pas de cache Turbopack sur disque en développement : le lanceur arrête
+    // Next.js de force (taskkill /F sous Windows), ce qui peut corrompre ce
+    // cache et faire recharger les pages en boucle (« HMR hash mismatch »).
+    turbopackFileSystemCacheForDev: false,
+  },
   // Anciennes adresses M2 : elles sont regroupées dans une page par espace.
   async redirects() {
     return [

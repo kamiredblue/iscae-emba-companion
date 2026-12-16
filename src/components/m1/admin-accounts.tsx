@@ -15,10 +15,13 @@ import { DemoModeSetting } from "./demo-setting";
 const roleHelp: Record<Role, string> = {
   candidat: "Peut créer, remplir et déposer son dossier de candidature.",
   coordination:
-    "Vérifie les dossiers et organise le concours, uniquement pour les campagnes cochées plus bas.",
-  evaluateur: "Note les candidats qui lui sont confiés par la coordination.",
+    "Vérifie les dossiers, envoie les lettres de présélection, organise l’écrit, les jurys et l’oral, uniquement pour les sessions cochées plus bas.",
+  evaluateur:
+    "Membre d’un jury de l’oral. Le président du jury saisit les notes de l’oral des candidats de son jury.",
+  correcteur_ecrit:
+    "Corrige l’épreuve écrite et saisit une note sur 20 pour les candidats qui lui sont confiés.",
   admin_fonctionnel:
-    "Prépare les grilles de notation et les règles de calcul des notes.",
+    "Prépare la grille de l’oral (total sur 20), les coefficients écrit / oral et le seuil d’admission.",
   admin_technique:
     "Crée les comptes et attribue les rôles (cette page). Ne donne pas accès aux dossiers.",
 };
@@ -68,8 +71,8 @@ function PermissionFields({
         <fieldset className="permission-fields">
           <legend>
             <span className="with-help">
-              Campagnes confiées à ce compte
-              <Help text="La coordination ne voit et ne gère que les dossiers et les concours des campagnes cochées." />
+              Sessions confiées à ce compte
+              <Help text="La coordination ne voit et ne gère que les dossiers et les concours des sessions cochées. Une session créée par la coordination est confiée automatiquement à tous les comptes de la coordination." />
             </span>
           </legend>
           {campaigns.map((c) => (
@@ -91,7 +94,7 @@ function PermissionFields({
             </label>
           ))}
           <p className="small muted">
-            Sans campagne attribuée, ce compte ne peut instruire aucun dossier.
+            Sans session attribuée, ce compte ne peut instruire aucun dossier.
           </p>
         </fieldset>
       )}

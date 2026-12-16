@@ -108,7 +108,7 @@ let found = (
 ).items.find((r) => r.id === actor.id);
 assert.ok(found);
 const campaigns = (await api(admin, "admin/campagnes")).items;
-const campaign = campaigns.find((c) => c.code === "ESSAI-M1");
+const campaign = campaigns.find((c) => ["2026-2027", "ESSAI-M1"].includes(c.code));
 assert.ok(campaign);
 const draft = await api(candidate, "candidatures", {
   method: "POST",

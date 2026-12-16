@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   Application,
@@ -16,27 +17,23 @@ import {
 import {
   acknowledge,
   askable,
+  AUTOMATIQUES,
   composeTurn,
   isAnswered,
-  isNo,
+  isRequired,
   isSkip,
-  isYes,
   looksLikeQuestion,
   naturalQuestion,
   nextQuestion,
+  noneLabel,
   progressOf,
   yesLabel,
 } from "@/lib/conversation";
-import {
-  alertFor,
-  guessCategory,
-  isEmptyAnswer,
-  labelFor,
-  sectionTitle,
-} from "@/lib/dossier";
+import { itemSummary } from "@/lib/groupes";
+import { alertFor, guessCategory, isEmptyAnswer, labelFor } from "@/lib/dossier";
 import { api, RequestError } from "./api";
-import { displayValue, QuestionField } from "./questions";
-import { fileSize, formatName } from "./piece-upload";
+import { displayValue } from "./questions";
+import { fileProblem, fileSize, formatName } from "./piece-upload";
 
 type Reply = {
   answer: string;
@@ -47,8 +44,9 @@ type Reply = {
   declined?: boolean;
 };
 type CvReply = { revision: number; count: number; answer: string; file: string };
+/** Réponse enregistrée, telle qu’affichée dans le reçu. */
+type Saved = { code: string; label: string; value: unknown; text: string };
 
-const CONFIRM = "Oui, c’est correct";
 const SKIP = "Passer cette question";
 const LATER = "Passer pour l’instant";
 const BACK = "Reprendre les questions passées";
@@ -56,25 +54,38 @@ const PIECES = "Quelles pièces dois-je fournir ?";
 const RECAP = "Aller vers le récapitulatif →";
 const NO_CV = "Continuer sans CV";
 const WITH_CV = "Préremplir avec mon CV";
+const LETTER = "Je joins plutôt ma lettre";
 const ACCEPTED = "application/pdf,image/png,image/jpeg";
 
-const short = (s: string) => (s.length > 60 ? s.slice(0, 57) + "…" : s);
-function Receipt({ entries }: { entries: { label: string; value: unknown }[] }) {
+const short = (s: string, max = 60) =>
+  s.length > max ? s.slice(0, max - 3) + "…" : s;
+/** Valeur lisible pour le reçu : une liste est résumée élément par élément. */
+function shown(q: Question | undefined, value: unknown) {
+  if (q?.type === "groupe" && Array.isArray(value))
+    return value.length
+      ? short(
+          value
+            .map((item) => itemSummary(q.options.champs ?? [], item as Record<string, unknown>))
+            .join(" ; "),
+          160,
+        )
+      : "Aucune";
+  return short(displayValue(value));
+}
+function Receipt({ entries }: { entries: Saved[] }) {
+  if (!entries.length) return null;
   return (
     <div className="cw-saved" aria-label="Enregistré dans votre dossier">
       {entries.map((e) => (
-        <span key={e.label}>
+        <span key={e.code}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M5 12.5l4.5 4.5L19 7.5" />
           </svg>
-          <b>{e.label}</b>
-          <em>
-            {short(
-              Array.isArray(e.value)
-                ? `${e.value.length} élément${e.value.length > 1 ? "s" : ""}`
-                : displayValue(e.value),
-            )}
-          </em>
+          <b>
+            {e.label}
+            {AUTOMATIQUES.includes(e.code) ? " (déduit)" : ""}
+          </b>
+          <em>{e.text}</em>
         </span>
       ))}
     </div>
@@ -115,16 +126,17 @@ function ConsentCard({
       <h3>Avant de commencer : vos données sont protégées</h3>
       <ul className="consent-list">
         <li>
-          <b>Vous gardez la main.</b> Je vous propose des réponses ; rien n’est
-          enregistré dans votre dossier sans votre confirmation.
+          <b>Vous gardez la main.</b> J’enregistre les réponses que je comprends
+          et je vous montre chaque enregistrement. Tout reste modifiable dans le
+          récapitulatif, avant le dépôt.
         </li>
         <li>
           <b>{ai[0]}</b> {ai[1]}
         </li>
         <li>
           <b>Aucun historique de conversation.</b> Le fil n’est pas conservé :
-          seules les réponses que vous validez sont enregistrées, comme avec le
-          formulaire.
+          seules les réponses enregistrées dans votre dossier sont gardées, comme
+          avec le formulaire.
         </li>
         <li>
           <b>Votre CV reste dans votre dossier.</b> Si vous l’importez, il est
@@ -180,9 +192,9 @@ function CvCard({
     <div className="cw-card cv-card">
       <h3>Commencez par votre CV à jour</h3>
       <p>
-        Je le lis et je prépare vos réponses : identité, diplômes, postes.
-        Vous vérifiez tout avant l’enregistrement, et le CV est joint à votre
-        dossier.
+        Je le lis et j’enregistre vos réponses : identité, diplômes, postes.
+        Le CV est joint à votre dossier, et vous pourrez tout relire dans le
+        récapitulatif.
       </p>
       <button
         type="button"
@@ -213,6 +225,72 @@ function CvCard({
         <button type="button" className="cw-ghost" onClick={onExisting}>
           Lire le CV déjà joint ({short(existing)})
         </button>
+      )}
+    </div>
+  );
+}
+
+/** Motivation : joindre sa lettre au lieu d’écrire le texte (l’un ou l’autre suffit). */
+function LetterCard({
+  category,
+  onFile,
+}: {
+  category: Category;
+  onFile: (file: File) => Promise<void>;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [state, setState] = useState<"idle" | "sending" | "done">("idle");
+  const [error, setError] = useState("");
+  const name = category.libelle.replace(/\s*\(.*\)\s*$/, "");
+  return (
+    <div className="cw-card cv-card">
+      <h3>Joindre votre {name.toLowerCase()}</h3>
+      <p>
+        Elle remplace le texte de motivation : l’un ou l’autre suffit pour
+        déposer le dossier.
+      </p>
+      <button
+        type="button"
+        className="cv-pick"
+        disabled={state !== "idle"}
+        onClick={() => input.current?.click()}
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 16V4M7 9l5-5 5 5" />
+          <path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
+        </svg>
+        <span>
+          <strong>
+            {state === "sending" ? "Envoi…" : state === "done" ? "Lettre jointe" : "Choisir ma lettre"}
+          </strong>
+          <small>PDF de préférence · {fileSize(category.max_octets)} maximum</small>
+        </span>
+      </button>
+      <input
+        ref={input}
+        type="file"
+        accept={category.formats.join(",") || ACCEPTED}
+        hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          const problem = fileProblem(category, file);
+          if (problem) return setError(problem);
+          setError("");
+          setState("sending");
+          onFile(file)
+            .then(() => setState("done"))
+            .catch((err: Error) => {
+              setError(err.message);
+              setState("idle");
+            });
+        }}
+      />
+      {error && (
+        <p className="pu-error" role="alert">
+          {error}
+        </p>
       )}
     </div>
   );
@@ -306,9 +384,12 @@ function AttachCard({
 /**
  * Mode conversation du dossier M1 : même dossier et même version de formulaire
  * que le mode formulaire. Après l’information sur les données, l’assistant propose
- * de commencer par le CV, puis pose les questions restantes une par une. Chaque
- * réponse comprise reste une proposition tant que le candidat ne l’a pas
- * confirmée. Les pièces glissées dans la conversation passent par le service M1.
+ * de commencer par le CV, puis pose les questions restantes une par une, dont les
+ * listes (autres formations, autres expériences). Chaque réponse comprise est
+ * enregistrée aussitôt par la route de confirmation du serveur (révision,
+ * transaction, rejeu) et affichée dans un reçu : pas d’étape « c’est bien ça ? »
+ * (choix de l’ISCAE à valider). Sexe et secteur ne sont pas demandés : le serveur
+ * les déduit. Les pièces glissées dans la conversation passent par le service M1.
  * Le fil n’est gardé qu’à l’écran (aucune transcription côté serveur).
  */
 export function AssistantPanel({
@@ -320,12 +401,11 @@ export function AssistantPanel({
   onSaved: () => Promise<void>;
   onRecap: () => void;
 }) {
+  const router = useRouter();
   const [session, setSession] = useState<AssistantState | null>(null);
   const [items, setItems] = useState<ChatItem[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [values, setValues] = useState<Record<string, unknown>>({});
-  const [replacements, setReplacements] = useState<Record<string, boolean>>({});
   /** Questions passées pendant cette visite (gardées à l’écran seulement). */
   const [skipped, setSkipped] = useState<string[]>([]);
   /** Code de la question que l’assistant vient de poser. */
@@ -335,8 +415,10 @@ export function AssistantPanel({
   const turns = useRef(0);
   const greeted = useRef(false);
   /** Valeurs à jour pour les cartes déjà affichées dans le fil. */
-  const latest = useRef({ dossier, session, cvStep, skipped });
-  latest.current = { dossier, session, cvStep, skipped };
+  const latest = useRef({ dossier, session, cvStep, skipped, asked });
+  latest.current = { dossier, session, cvStep, skipped, asked };
+  /** Pièces jointes pendant cette visite (codes de catégorie), avant le rechargement du dossier. */
+  const attached = useRef<string[]>([]);
   const revision = useRef(dossier.revision);
   useEffect(() => {
     revision.current = dossier.revision;
@@ -351,6 +433,18 @@ export function AssistantPanel({
     : undefined;
   const push = (item: Omit<ChatItem, "id">) =>
     setItems((list) => [...list, { id: chatId(), ...item }]);
+  /** Questions « écrite ou jointe » couvertes par la pièce jointe (lettre de motivation). */
+  function covered(d: Application = latest.current.dossier) {
+    return questions
+      .filter((q) => {
+        const code = q.options?.ouPiece;
+        if (!code) return false;
+        if (attached.current.includes(code)) return true;
+        const c = d.categories.find((c) => c.code === code);
+        return !!c && d.pieces.some((p) => p.categorie_version_id === c.id);
+      })
+      .map((q) => q.code);
+  }
 
   async function resume() {
     const s = await api<AssistantState>(
@@ -358,26 +452,32 @@ export function AssistantPanel({
       { method: "PUT", body: "{}" },
     );
     setSession(s);
-    setValues(Object.fromEntries(s.proposals.map((p) => [p.id, p.valeur])));
-    setReplacements({});
     return s;
   }
 
   function finished(answers: Record<string, unknown>) {
     const { dossier } = latest.current;
+    const done = covered(dossier);
     const missing = askable(questions).filter(
-      (q) => q.obligatoire && !isAnswered(q, answers[q.code]),
+      (q) => isRequired(q) && !done.includes(q.code) && !isAnswered(q, answers[q.code]),
     );
     if (missing.length)
       return (
         (missing.length === 1
-          ? "Il reste une question obligatoire que vous avez passée : "
-          : `Il reste ${missing.length} questions obligatoires que vous avez passées : `) +
+          ? "Il reste une question obligatoire : "
+          : `Il reste ${missing.length} questions obligatoires : `) +
         missing.map((q) => "« " + labelFor(q, answers) + " »").join(", ") +
-        ". On y revient quand vous voulez."
+        (missing.some((q) => q.options?.ouPiece)
+          ? ". Pour la motivation, écrivez-la ou joignez votre lettre."
+          : "") +
+        " On y revient quand vous voulez."
       );
-    const emptyGroups = questions.filter(
-      (q) => q.type === "groupe" && isEmptyAnswer(answers[q.code]),
+    // Réponses déduites (sexe, secteur) restées vides : à compléter au récapitulatif.
+    const undeduced = questions.filter(
+      (q) =>
+        AUTOMATIQUES.includes(q.code) &&
+        q.obligatoire &&
+        isEmptyAnswer(answers[q.code]),
     );
     const pieces = dossier.categories.filter(
       (c) =>
@@ -386,10 +486,10 @@ export function AssistantPanel({
     );
     return (
       "Nous avons fait le tour des questions, bravo !" +
-      (emptyGroups.length
-        ? " Si vous le souhaitez, ajoutez aussi " +
-          emptyGroups.map((g) => "« " + g.libelle.toLowerCase() + " »").join(" et ") +
-          " depuis le récapitulatif (bouton « Modifier »)."
+      (undeduced.length
+        ? " Il reste " +
+          undeduced.map((q) => "« " + q.libelle + " »").join(" et ") +
+          " : je n’ai pas pu le déduire de vos réponses, choisissez-le depuis le récapitulatif (bouton « Modifier »)."
         : "") +
       "\n\n" +
       (pieces.length
@@ -407,7 +507,7 @@ export function AssistantPanel({
     previous: Question | null,
     before?: ReactNode,
   ) {
-    const next = nextQuestion(questions, answers, skippedList);
+    const next = nextQuestion(questions, answers, [...skippedList, ...covered()]);
     turns.current += 1;
     setAsked(next?.code ?? null);
     push({
@@ -432,12 +532,9 @@ export function AssistantPanel({
 
   function greet(s: AssistantState) {
     const { dossier } = latest.current;
-    const { done, total } = progressOf(questions, dossier.answers);
-    const pending = s.proposals.length
-      ? "\n\nVous aviez des réponses en attente : vérifiez-les ci-dessous."
-      : "";
+    const { done, total } = progressOf(questions, dossier.answers, covered(dossier));
     // Nouveau dossier : on commence par le CV, pour tout préremplir d’un coup.
-    if (done === 0 && !s.proposals.length && cvCategory) {
+    if (done === 0 && cvCategory) {
       setAsked(null);
       setCvStep(true);
       setItems([
@@ -445,7 +542,7 @@ export function AssistantPanel({
           id: chatId(),
           role: "assistant",
           text:
-            "Bonjour ! Je vais vous aider à remplir votre dossier. Le plus rapide : **importez votre CV à jour**, je prépare vos réponses à partir de celui-ci. Ensuite, je vous pose seulement les questions qui manquent." +
+            "Bonjour ! Je vais vous aider à remplir votre dossier. Le plus rapide : **importez votre CV à jour**, j’en tire vos réponses. Ensuite, je vous pose seulement les questions qui manquent." +
             "\n\nVous pouvez aussi me poser une question sur la candidature à tout moment.",
           content: (
             <CvCard
@@ -459,11 +556,11 @@ export function AssistantPanel({
       return;
     }
     setCvStep(false);
-    const next = nextQuestion(questions, dossier.answers);
+    const next = nextQuestion(questions, dossier.answers, covered(dossier));
     setAsked(next?.code ?? null);
     const intro =
       done === 0
-        ? "Bonjour ! Je vais vous poser les questions de votre dossier une par une. Répondez simplement, comme à un conseiller : avant d’enregistrer quoi que ce soit, je vous montre ce que j’ai compris.\n\nVous pouvez aussi me poser une question sur la candidature, ou glisser vos documents ici à tout moment."
+        ? "Bonjour ! Je vais vous poser les questions de votre dossier une par une. Répondez simplement, comme à un conseiller : j’enregistre chaque réponse au fur et à mesure, et vous pourrez tout relire dans le récapitulatif.\n\nVous pouvez aussi me poser une question sur la candidature, ou glisser vos documents ici à tout moment."
         : `Bon retour ! Votre dossier est rempli à ${Math.round((100 * done) / Math.max(total, 1))} %. On reprend là où vous en étiez.`;
     setItems([
       {
@@ -471,7 +568,6 @@ export function AssistantPanel({
         role: "assistant",
         text:
           intro +
-          pending +
           "\n\n" +
           (next
             ? composeTurn({
@@ -530,18 +626,20 @@ export function AssistantPanel({
         if (!active) return;
         setSession(s);
         latest.current.session = s;
-        setValues(Object.fromEntries(s.proposals.map((p) => [p.id, p.valeur])));
         if (!greeted.current) {
           greeted.current = true;
-          if (!s.enabled)
+          if (!s.enabled) {
             setItems([
               {
                 id: chatId(),
                 role: "assistant",
                 tone: "error",
-                text: "L’assistant est désactivé pour le moment. Votre dossier reste complet dans le formulaire : cliquez sur « Le formulaire » en haut de la page.",
+                text: "L’assistant est désactivé pour le moment : j’ouvre le formulaire, qui contient tout votre dossier.",
               },
             ]);
+            // Le formulaire reste toujours accessible : on y emmène le candidat.
+            router.replace(formHref);
+          }
           else if (!s.consent) showConsent(s);
           else greet(s);
         }
@@ -578,7 +676,77 @@ export function AssistantPanel({
     }
   }
 
-  /** Lit le CV (nouveau fichier ou CV déjà joint) et prépare les réponses à vérifier. */
+  /**
+   * Enregistre aussitôt les réponses comprises, par la route de confirmation du
+   * serveur (révision, transaction, rejeu sans doublon). Une réponse déjà présente
+   * n’est remplacée que si le candidat vient de répondre à sa question ; sinon elle
+   * est gardée telle quelle (un CV ne remplace pas une saisie du formulaire).
+   */
+  async function save(s: AssistantState, from: "message" | "cv", askedCode: string | null) {
+    const { dossier } = latest.current;
+    const kept: string[] = [];
+    const confirmations = s.proposals.map((p) => {
+      const differs =
+        !isEmptyAnswer(p.existing) &&
+        JSON.stringify(p.existing) !== JSON.stringify(p.valeur);
+      const replace = differs && from === "message" && p.code === askedCode;
+      if (differs && !replace) kept.push(p.code);
+      return { id: p.id, value: differs && !replace ? p.existing : p.valeur, replace };
+    });
+    const r = await api<{ revision: number }>(`assistant/${s.id}/confirmations`, {
+      method: "POST",
+      body: JSON.stringify({ revision: s.revision, confirmations }),
+    });
+    revision.current = r.revision;
+    setSession({ ...s, proposals: [], revision: r.revision });
+    // Reçu dans l’ordre du formulaire (l’employeur avant le secteur déduit, par exemple).
+    const rank = (code: string) => questions.findIndex((q) => q.code === code);
+    const written = s.proposals
+      .filter((p) => !kept.includes(p.code))
+      .sort((a, b) => rank(a.code) - rank(b.code));
+    const answers = {
+      ...dossier.answers,
+      ...Object.fromEntries(written.map((p) => [p.code, p.valeur])),
+    };
+    const entries: Saved[] = written.map((p) => {
+      const q = questions.find((q) => q.code === p.code);
+      return {
+        code: p.code,
+        label: q ? labelFor(q, answers) : p.libelle,
+        value: p.valeur,
+        text: shown(q, p.valeur),
+      };
+    });
+    await onSaved();
+    warnFor(entries);
+    return {
+      entries,
+      answers,
+      kept: kept.map((code) => {
+        const q = questions.find((q) => q.code === code);
+        return q ? labelFor(q, answers) : code;
+      }),
+    };
+  }
+  /** Mot d’accueil après un enregistrement : prénom, nombre d’informations, réponses gardées. */
+  function openingFor(saved: { entries: Saved[]; kept: string[] }) {
+    const prenom = saved.entries.find((e) => e.code === "prenom")?.value;
+    const asked = saved.entries.filter((e) => !AUTOMATIQUES.includes(e.code));
+    const base =
+      typeof prenom === "string" && prenom.trim()
+        ? `Enchanté, ${prenom.trim()} !`
+        : asked.length > 1
+          ? `${acknowledge(turns.current)} J’ai enregistré ces ${asked.length} informations.`
+          : acknowledge(turns.current);
+    return (
+      base +
+      (saved.kept.length
+        ? ` J’ai gardé vos réponses déjà enregistrées pour : ${saved.kept.join(", ")} (modifiables dans le récapitulatif).`
+        : "")
+    );
+  }
+
+  /** Lit le CV (nouveau fichier ou CV déjà joint) et enregistre les réponses trouvées. */
   async function analyse(file: File | null) {
     const { session, dossier } = latest.current;
     if (!session) return false;
@@ -610,9 +778,16 @@ export function AssistantPanel({
       });
       revision.current = r.revision;
       await onSaved();
-      await resume();
+      const s = await resume();
+      const saved = s.proposals.length ? await save(s, "cv", null) : null;
       push({ role: "assistant", text: r.answer });
-      if (!r.count) advance(dossier.answers, latest.current.skipped, "", null);
+      advance(
+        saved?.answers ?? dossier.answers,
+        latest.current.skipped,
+        saved ? openingFor(saved) : "",
+        null,
+        saved ? <Receipt entries={saved.entries} /> : undefined,
+      );
       return true;
     } catch (e) {
       failed(e);
@@ -642,6 +817,7 @@ export function AssistantPanel({
           { method: "POST", body: form },
         );
         revision.current = r.revision;
+        attached.current = [...attached.current, category.code];
         await onSaved();
         const left = dossier.categories.filter(
           (c) =>
@@ -658,6 +834,10 @@ export function AssistantPanel({
               ? ` Il reste ${left.length === 1 ? "une pièce obligatoire" : left.length + " pièces obligatoires"} : ${left.map((c) => c.libelle).join(", ")}.`
               : " Toutes les pièces obligatoires sont jointes."),
         });
+        // La lettre de motivation répond à la question posée : on passe à la suivante.
+        const asked = questions.find((q) => q.code === latest.current.asked);
+        if (asked?.options?.ouPiece === category.code)
+          advance(latest.current.dossier.answers, latest.current.skipped, "", asked);
       } finally {
         setBusy(false);
       }
@@ -699,7 +879,7 @@ export function AssistantPanel({
     advance(
       dossier.answers,
       list,
-      q.obligatoire ? "D’accord, on y reviendra plus tard." : "Pas de souci, on passe.",
+      isRequired(q) ? "D’accord, on y reviendra plus tard." : "Pas de souci, on passe.",
       q,
     );
   }
@@ -709,115 +889,67 @@ export function AssistantPanel({
     if (!clean || !session || busy) return;
     push({ role: "user", text: clean });
     setMessage("");
-    const pendingCard = session.proposals.length > 0;
-    // Intentions traitées dans la page, sans appel au serveur.
-    if (pendingCard && isYes(clean)) return void confirm();
+    // Intention traitée dans la page, sans appel au serveur.
     if (current && isSkip(clean)) return skip(current);
-    if (pendingCard && isNo(clean) && current?.type !== "booleen") {
-      push({
-        role: "assistant",
-        text: "D’accord : corrigez la valeur directement dans la carte ci-dessous, ou réécrivez votre réponse ici.",
-      });
-      return;
-    }
     setBusy(true);
     try {
+      const asked = current;
       const r = await api<Reply>(`assistant/${session.id}/messages`, {
         method: "POST",
         body: JSON.stringify({
-          revision: dossier.revision,
+          revision: revision.current,
           message: clean,
-          ...(current ? { question: current.code } : {}),
+          ...(asked ? { question: asked.code } : {}),
         }),
       });
-      push({
-        role: "assistant",
-        text: r.answer,
-        sources: r.sources,
-        tone: r.unavailable ? "error" : undefined,
-      });
+      // Ce que le serveur a compris est enregistré tout de suite, puis affiché dans un reçu.
       const s = await resume();
-      if (r.declined && current) {
-        const list = [...skipped, current.code];
+      const saved = s.proposals.length
+        ? await save(s, "message", asked?.code ?? null)
+        : null;
+      const reply = r.answer
+        ? {
+            role: "assistant" as const,
+            text: r.answer,
+            sources: r.sources,
+            tone: r.unavailable ? ("error" as const) : undefined,
+          }
+        : null;
+      const receipt = saved ? <Receipt entries={saved.entries} /> : undefined;
+      if (r.declined && asked) {
+        if (reply) push(reply);
+        const list = [...skipped, asked.code];
         setSkipped(list);
-        advance(dossier.answers, list, "", current);
-      } else if (
-        current &&
-        !r.unavailable &&
-        !s.proposals.length &&
-        looksLikeQuestion(clean)
-      )
-        push({
-          role: "assistant",
-          text:
-            "Revenons à votre dossier. **" +
-            naturalQuestion(current, dossier.answers) +
-            "**",
-        });
+        advance(saved?.answers ?? dossier.answers, list, "", asked, receipt);
+      } else if (saved) {
+        // La question posée reste sans réponse (valeur à préciser) : le reçu précède la relance.
+        if (asked && reply && !isAnswered(asked, saved.answers[asked.code]))
+          push({ ...reply, before: receipt });
+        else {
+          if (reply) push(reply);
+          advance(saved.answers, skipped, openingFor(saved), asked, receipt);
+        }
+      } else {
+        if (reply) push(reply);
+        if (asked && !r.unavailable && looksLikeQuestion(clean))
+          push({
+            role: "assistant",
+            text:
+              "Revenons à votre dossier. **" +
+              naturalQuestion(asked, dossier.answers) +
+              "**",
+          });
+      }
     } catch (e) {
       failed(e);
     } finally {
       setBusy(false);
     }
-  }
-
-  async function confirm() {
-    if (!session?.proposals.length) return;
-    setBusy(true);
-    try {
-      await api(`assistant/${session.id}/confirmations`, {
-        method: "POST",
-        body: JSON.stringify({
-          revision: dossier.revision,
-          confirmations: session.proposals.map((p) => ({
-            id: p.id,
-            value: values[p.id],
-            replace: replacements[p.id] ?? false,
-          })),
-        }),
-      });
-      const saved = session.proposals.map((p) => {
-        const q = questions.find((q) => q.code === p.code);
-        return {
-          code: p.code,
-          label: q ? labelFor(q, { ...dossier.answers, ...valuesByCode() }) : p.libelle,
-          value: values[p.id],
-        };
-      });
-      await onSaved();
-      await resume();
-      const answers = {
-        ...dossier.answers,
-        ...Object.fromEntries(saved.map((e) => [e.code, e.value])),
-      };
-      const prenom = saved.find((e) => e.code === "prenom")?.value;
-      const opening =
-        typeof prenom === "string" && prenom.trim()
-          ? `Enchanté, ${prenom.trim()} !`
-          : saved.length > 1
-            ? `${acknowledge(turns.current)} J’ai enregistré ces ${saved.length} informations.`
-            : acknowledge(turns.current);
-      warnFor(saved);
-      advance(answers, skipped, opening, current, <Receipt entries={saved} />);
-    } catch (e) {
-      failed(e);
-    } finally {
-      setBusy(false);
-    }
-  }
-  /** Valeurs proposées, par code de question (libellés adaptés dans la carte). */
-  function valuesByCode() {
-    return Object.fromEntries(
-      (session?.proposals ?? []).map((p) => [p.code, values[p.id]]),
-    );
   }
 
   function onSuggestion(label: string) {
     if (busy) return;
-    if (label === CONFIRM) {
-      push({ role: "user", text: label });
-      void confirm();
-    } else if (label === RECAP) onRecap();
+    if (label === RECAP) onRecap();
     else if (label === NO_CV) {
       push({ role: "user", text: label });
       setCvStep(false);
@@ -828,12 +960,34 @@ export function AssistantPanel({
       setCvStep(true);
       push({
         role: "assistant",
-        text: "Avec plaisir. Importez votre CV : je prépare les réponses qui manquent encore, et vous les vérifiez avant tout enregistrement.",
+        text: "Avec plaisir. Importez votre CV : j’enregistre les réponses qui manquent encore, sans toucher à celles que vous avez déjà données.",
         content: (
           <CvCard
             existing={cvPiece?.nom_original ?? null}
             onFile={(file) => void analyse(file)}
             onExisting={() => void analyse(null)}
+          />
+        ),
+      });
+    } else if (label === LETTER && current) {
+      const category = dossier.categories.find((c) => c.code === current.options?.ouPiece);
+      if (!category) return;
+      push({ role: "user", text: label });
+      push({
+        role: "assistant",
+        text: "Très bien. Choisissez votre lettre : je la joins au dossier et je passe à la suite.",
+        content: (
+          <LetterCard
+            category={category}
+            onFile={async (file) => {
+              push({ role: "user", text: "📎 " + file.name });
+              try {
+                await attach(file, category);
+              } catch (e) {
+                failed(e);
+                throw e;
+              }
+            }}
           />
         ),
       });
@@ -850,27 +1004,30 @@ export function AssistantPanel({
   const consent = !!session?.consent;
   const enabled = !!session?.enabled && dossier.editable && consent;
   const ollama = session?.provider === "ollama";
-  const proposals = session?.proposals ?? [];
-  const progress = progressOf(questions, dossier.answers);
+  const done = covered(dossier);
+  const progress = progressOf(questions, dossier.answers, done);
   const skippedRequired = askable(questions).some(
     (q) =>
-      q.obligatoire &&
+      isRequired(q) &&
+      !done.includes(q.code) &&
       skipped.includes(q.code) &&
       !isAnswered(q, dossier.answers[q.code]),
   );
   let suggestions: Suggestion[] | undefined;
   if (enabled && session) {
-    if (proposals.length) suggestions = [{ label: CONFIRM, kind: "main" }];
-    else if (cvStep) suggestions = [{ label: NO_CV, kind: "soft" }];
+    if (cvStep) suggestions = [{ label: NO_CV, kind: "soft" }];
     else if (current) {
       suggestions = [];
       if (current.type === "booleen") {
         suggestions.push({ label: yesLabel(current), kind: "main" });
         if (!current.obligatoire) suggestions.push("Non");
       }
+      if (current.type === "groupe")
+        suggestions.push({ label: noneLabel(current), kind: "main" });
       if (current.type === "choix")
         suggestions.push(...(current.options.choix ?? []).slice(0, 8));
-      suggestions.push({ label: current.obligatoire ? LATER : SKIP, kind: "soft" });
+      if (current.options?.ouPiece) suggestions.push({ label: LETTER, kind: "main" });
+      suggestions.push({ label: isRequired(current) ? LATER : SKIP, kind: "soft" });
       if (items.length <= 1) suggestions.push({ label: PIECES, kind: "soft" });
       if (cvCategory && progress.done < progress.total / 2 && items.length <= 3)
         suggestions.push({ label: WITH_CV, kind: "soft" });
@@ -879,86 +1036,6 @@ export function AssistantPanel({
       if (skippedRequired) suggestions.push({ label: BACK, kind: "soft" });
     }
   }
-
-  // Carte de vérification : les propositions, rangées par rubrique s’il y en a beaucoup.
-  const proposalAnswers = { ...dossier.answers, ...valuesByCode() };
-  const byRubrique = new Map<string, typeof proposals>();
-  for (const p of proposals) {
-    const q = questions.find((q) => q.code === p.code);
-    if (!q) continue;
-    byRubrique.set(q.rubrique, [...(byRubrique.get(q.rubrique) ?? []), p]);
-  }
-  const card = proposals.length ? (
-    <div className="cw-msg assistant cont">
-      <span className="cw-avatar" aria-hidden="true" style={{ visibility: "hidden" }} />
-      <div className="cw-body">
-        <div className="cw-card">
-          <h3>À vérifier avant d’enregistrer</h3>
-          <p>
-            Corrigez si besoin, puis enregistrez. Rien n’est écrit dans le dossier
-            sans votre accord.
-          </p>
-          {[...byRubrique.entries()].map(([rubrique, list]) => (
-            <div key={rubrique} className="proposal-group">
-              {proposals.length > 3 && <h4>{sectionTitle(rubrique)}</h4>}
-              {list.map((p) => {
-                const q = questions.find((q) => q.code === p.code)!;
-                const replacing =
-                  !isEmptyAnswer(p.existing) &&
-                  JSON.stringify(p.existing) !== JSON.stringify(values[p.id]);
-                return (
-                  <div key={p.id} className="proposal-item">
-                    <QuestionField
-                      question={q}
-                      value={values[p.id]}
-                      answers={proposalAnswers}
-                      disabled={!enabled || busy}
-                      onChange={(v) =>
-                        setValues((current) => ({ ...current, [p.id]: v }))
-                      }
-                    />
-                    {replacing && (
-                      <>
-                        <p className="small">
-                          Déjà dans le dossier :{" "}
-                          {Array.isArray(p.existing)
-                            ? `${p.existing.length} élément(s)`
-                            : displayValue(p.existing)}
-                        </p>
-                        <label className="check-label">
-                          <input
-                            type="checkbox"
-                            checked={replacements[p.id] ?? false}
-                            onChange={(e) =>
-                              setReplacements((current) => ({
-                                ...current,
-                                [p.id]: e.target.checked,
-                              }))
-                            }
-                          />
-                          Oui, remplacer l’ancienne valeur.
-                        </label>
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-          <button
-            className="primary"
-            disabled={!enabled || busy}
-            onClick={() => void confirm()}
-          >
-            Enregistrer dans mon dossier
-          </button>
-          <p className="cw-card-tip">
-            Astuce : vous pouvez aussi répondre « oui » dans la discussion.
-          </p>
-        </div>
-      </div>
-    </div>
-  ) : null;
 
   return (
     <ChatWindow
@@ -984,7 +1061,6 @@ export function AssistantPanel({
       busyHint={
         ollama ? "Le premier message peut prendre jusqu’à une minute." : undefined
       }
-      after={card}
       suggestions={suggestions}
       quick
       onSuggestion={onSuggestion}
@@ -1032,8 +1108,9 @@ export function AssistantPanel({
       }
       footer={
         <>
-          Rien n’est enregistré sans votre confirmation. Le fil n’est pas
-          conservé après fermeture de la page.
+          Chaque réponse comprise est enregistrée aussitôt ; relisez tout au
+          récapitulatif avant le dépôt. Le fil n’est pas conservé après
+          fermeture de la page.
           {consent && (
             <>
               {" · "}

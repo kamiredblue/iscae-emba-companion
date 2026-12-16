@@ -5,7 +5,13 @@ import { query, transaction } from "./db.ts";
 import { ensure } from "./errors.ts";
 import { validatedAnswers } from "./validation.ts";
 import type { Question } from "../lib/m1-types.ts";
-import { identityKey } from "../lib/dossier.ts";
+import { alternativesMissing, identityKey } from "../lib/dossier.ts";
+
+/** Fichier courant d’une pièce `p` : ni remplacé par un plus récent, ni retiré. */
+export const PIECE_COURANTE =
+  "NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id) AND p.retire_le IS NULL";
+/** Nombre de fichiers au plus dans une catégorie « multiple ». */
+export const MAX_FICHIERS = 10;
 
 export async function audit(
   client: PoolClient,
@@ -25,7 +31,7 @@ export async function authorized(
   lock = false,
 ) {
   const { rows } = await client.query(
-    `SELECT d.*,c.ouverture,c.cloture,now() AS maintenant FROM candidature d JOIN campagne c ON c.id=d.campagne_id
+    `SELECT d.*,c.ouverture,c.cloture,c.ouverte,now() AS maintenant FROM candidature d JOIN campagne c ON c.id=d.campagne_id
     WHERE d.id=$1 AND (d.candidat_id=$2 OR ($3 AND d.statut<>'brouillon' AND EXISTS(SELECT 1 FROM perimetre_coord p WHERE p.compte_id=$4 AND p.campagne_id=d.campagne_id))) ${lock ? "FOR UPDATE OF d" : ""}`,
     [
       id,
@@ -67,7 +73,9 @@ export async function writable(
     "Le dossier a changé. Rechargez-le et relisez les valeurs avant de réessayer.",
   );
   const now = new Date(row.maintenant as string).getTime();
+  // Une session fermée par la coordination n’accepte plus de modification.
   let open =
+    row.ouverte !== false &&
     now >= new Date(row.ouverture as string).getTime() &&
     now < new Date(row.cloture as string).getTime();
   if (row.statut === "incomplet") {
@@ -186,7 +194,7 @@ async function reserveIdentity(
 }
 export async function openCampaigns() {
   return query(
-    `SELECT c.id,c.code,c.libelle,c.ouverture,c.cloture,f.numero FROM campagne c JOIN formulaire_version f ON f.campagne_id=c.id AND f.etat='publie' WHERE now()>=c.ouverture AND now()<c.cloture ORDER BY c.ouverture DESC`,
+    `SELECT c.id,c.code,c.libelle,c.annee,c.ouverture,c.cloture,f.numero FROM campagne c JOIN formulaire_version f ON f.campagne_id=c.id AND f.etat='publie' WHERE c.ouverte AND now()>=c.ouverture AND now()<c.cloture ORDER BY c.annee DESC NULLS LAST,c.ouverture DESC`,
   );
 }
 export async function createApplication(actor: Actor, campaignId: string) {
@@ -203,14 +211,14 @@ export async function createApplication(actor: Actor, campaignId: string) {
     );
     if (existing.rows[0]) return existing.rows[0];
     const { rows } = await client.query(
-      `SELECT f.id FROM formulaire_version f JOIN campagne c ON c.id=f.campagne_id WHERE c.id=$1 AND f.etat='publie' AND now()>=c.ouverture AND now()<c.cloture FOR SHARE OF f,c`,
+      `SELECT f.id FROM formulaire_version f JOIN campagne c ON c.id=f.campagne_id WHERE c.id=$1 AND f.etat='publie' AND c.ouverte AND now()>=c.ouverture AND now()<c.cloture FOR SHARE OF f,c`,
       [campaignId],
     );
     ensure(
       rows[0],
       422,
       "CAMPAGNE_FERMEE",
-      "Aucune version publiée ou campagne ouverte.",
+      "Les candidatures de cette session sont fermées.",
     );
     const created = await client.query(
       `INSERT INTO candidature(candidat_id,campagne_id,formulaire_version_id) VALUES($1,$2,$3)
@@ -237,14 +245,20 @@ export async function createApplication(actor: Actor, campaignId: string) {
 }
 export async function listApplications(
   actor: Actor,
-  search: { statut?: string; q?: string; limit: number; cursor?: string },
+  search: {
+    statut?: string;
+    q?: string;
+    limit: number;
+    cursor?: string;
+    campagneId?: string;
+  },
 ) {
   const rows = await query(
-    `SELECT d.id,d.statut,d.revision,d.cree_le,d.depose_le,d.campagne_id,c.libelle AS campagne,ca.code_candidat,u.name AS candidate_name,u.email AS candidate_email,(SELECT floor(extract(epoch FROM p.modifie_le))::text FROM photo_profil p WHERE p.compte_id=ca.compte_id) AS candidate_photo
+    `SELECT d.id,d.statut,d.revision,d.cree_le,d.depose_le,d.campagne_id,c.libelle AS campagne,c.annee,ca.code_candidat,u.name AS candidate_name,u.email AS candidate_email,(SELECT floor(extract(epoch FROM p.modifie_le))::text FROM photo_profil p WHERE p.compte_id=ca.compte_id) AS candidate_photo
     FROM candidature d JOIN campagne c ON c.id=d.campagne_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id
     WHERE (d.candidat_id=$1 OR ($2 AND d.statut<>'brouillon' AND EXISTS(SELECT 1 FROM perimetre_coord p WHERE p.compte_id=$3 AND p.campagne_id=d.campagne_id)))
     AND ($4::text IS NULL OR d.statut=$4) AND ($5::text IS NULL OR u.name ILIKE '%'||$5||'%' OR ca.code_candidat ILIKE '%'||$5||'%')
-    AND ($6::uuid IS NULL OR d.id<$6) ORDER BY d.id DESC LIMIT $7`,
+    AND ($6::uuid IS NULL OR d.id<$6) AND ($8::uuid IS NULL OR d.campagne_id=$8) ORDER BY d.id DESC LIMIT $7`,
     [
       actor.roles.includes("candidat") ? actor.candidateId : null,
       actor.roles.includes("coordination"),
@@ -253,6 +267,7 @@ export async function listApplications(
       search.q || null,
       search.cursor || null,
       search.limit + 1,
+      search.campagneId || null,
     ],
   );
   return {
@@ -278,14 +293,14 @@ export async function readApplication(actor: Actor, id: string) {
     const questions = await definitions(client, row.formulaire_version_id);
     const categories = (
       await client.query(
-        "SELECT id,code,libelle,obligatoire,formats,max_octets FROM categorie_piece_version WHERE formulaire_version_id=$1 ORDER BY code",
+        "SELECT id,code,libelle,obligatoire,formats,max_octets,multiple FROM categorie_piece_version WHERE formulaire_version_id=$1 ORDER BY code",
         [row.formulaire_version_id],
       )
     ).rows;
     const pieces = (
       await client.query(
         `SELECT p.id,p.categorie_version_id,p.nom_original,p.mime,p.octets,p.depose_le,p.etat_verification,p.commentaire FROM piece p
-      WHERE p.candidature_id=$1 AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id) ORDER BY p.depose_le`,
+      WHERE p.candidature_id=$1 AND ${PIECE_COURANTE} ORDER BY p.depose_le`,
         [id],
       )
     ).rows;
@@ -403,8 +418,16 @@ export async function uploadPiece(
       "Format ou taille non autorisé pour cette catégorie.",
     );
     const previous = await client.query(
-      "SELECT p.id FROM piece p WHERE p.candidature_id=$1 AND p.categorie_version_id=$2 AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id) FOR UPDATE",
+      `SELECT p.id FROM piece p WHERE p.candidature_id=$1 AND p.categorie_version_id=$2 AND ${PIECE_COURANTE} ORDER BY p.depose_le FOR UPDATE`,
       [id, categoryId],
+    );
+    // Catégorie « multiple » (attestations de travail…) : le fichier s’ajoute aux autres.
+    const multiple = rows[0].multiple === true;
+    ensure(
+      !multiple || previous.rows.length < MAX_FICHIERS,
+      422,
+      "TROP_DE_FICHIERS",
+      `${MAX_FICHIERS} fichiers au plus pour « ${rows[0].libelle} ». Retirez-en un avant d’en ajouter un autre.`,
     );
     const added = await client.query(
       `INSERT INTO piece(candidature_id,categorie_version_id,formulaire_version_id,nom_original,mime,octets,contenu,remplace_id)
@@ -417,7 +440,7 @@ export async function uploadPiece(
         mime,
         bytes.length,
         bytes,
-        previous.rows[0]?.id || null,
+        multiple ? null : previous.rows[0]?.id || null,
       ],
     );
     await client.query(
@@ -426,6 +449,28 @@ export async function uploadPiece(
     );
     await audit(client, actor, "piece_ajoutee", id);
     return { id: added.rows[0].id, revision: revision + 1 };
+  });
+}
+/**
+ * Retire un fichier joint (erreur de fichier, attestation en trop…) tant que le
+ * dossier est modifiable. Le fichier reste en base pour l’historique.
+ */
+export async function withdrawPiece(actor: Actor, pieceId: string, revision: number) {
+  return transaction(async (client) => {
+    const piece = (
+      await client.query("SELECT candidature_id FROM piece WHERE id=$1", [pieceId])
+    ).rows[0];
+    ensure(piece, 404, "PIECE_INTROUVABLE", "Pièce introuvable.");
+    const row = await authorized(client, actor, piece.candidature_id, true);
+    await writable(client, actor, row, revision);
+    const done = await client.query(
+      `UPDATE piece p SET retire_le=now() WHERE p.id=$1 AND ${PIECE_COURANTE} RETURNING p.id`,
+      [pieceId],
+    );
+    ensure(done.rows[0], 409, "PIECE_DEJA_RETIREE", "Ce fichier a déjà été retiré ou remplacé.");
+    await client.query("UPDATE candidature SET revision=revision+1 WHERE id=$1", [row.id]);
+    await audit(client, actor, "piece_retiree", String(row.id));
+    return { id: pieceId, revision: revision + 1 };
   });
 }
 export async function downloadPiece(actor: Actor, id: string) {
@@ -597,9 +642,30 @@ export async function submitApplication(
     const answers = await answersFor(client, id);
     validatedAnswers(questions, answers, true);
     await reserveIdentity(client, row, questions, answers);
+    const current = (
+      await client.query(
+        `SELECT c.id,c.code,c.libelle,EXISTS(SELECT 1 FROM piece p WHERE p.candidature_id=$2 AND p.categorie_version_id=c.id AND ${PIECE_COURANTE}) AS jointe
+        FROM categorie_piece_version c WHERE c.formulaire_version_id=$1`,
+        [row.formulaire_version_id, id],
+      )
+    ).rows;
+    const either = alternativesMissing(
+      questions,
+      answers,
+      current,
+      current.filter((c) => c.jointe).map((c) => ({ categorie_version_id: c.id })),
+    );
+    ensure(
+      !either.length,
+      422,
+      "CHAMP_REQUIS",
+      either
+        .map((e) => e.libelle + " : écrivez-la dans le formulaire ou joignez la pièce « " + e.piece + " ».")
+        .join(" "),
+    );
     const missing = await client.query(
       `SELECT c.libelle FROM categorie_piece_version c WHERE c.formulaire_version_id=$1 AND c.obligatoire
-      AND NOT EXISTS(SELECT 1 FROM piece p WHERE p.candidature_id=$2 AND p.categorie_version_id=c.id AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id))`,
+      AND NOT EXISTS(SELECT 1 FROM piece p WHERE p.candidature_id=$2 AND p.categorie_version_id=c.id AND ${PIECE_COURANTE})`,
       [row.formulaire_version_id, id],
     );
     ensure(
@@ -611,7 +677,7 @@ export async function submitApplication(
     );
     const pieces = (
       await client.query(
-        "SELECT p.id,p.categorie_version_id,p.nom_original,p.mime,p.octets FROM piece p WHERE p.candidature_id=$1 AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id)",
+        `SELECT p.id,p.categorie_version_id,p.nom_original,p.mime,p.octets FROM piece p WHERE p.candidature_id=$1 AND ${PIECE_COURANTE}`,
         [id],
       )
     ).rows;

@@ -159,3 +159,30 @@ test("the CV is minimized before the model and model values must be grounded", (
   assert.equal(inCv("Directrice financière", SAMPLE_CV), true);
   assert.equal(inCv("Directeur général chez Inventée", SAMPLE_CV), false);
 });
+
+test("CV : nationalité sans deux-points, nom en capitales, champs oubliés par le modèle", async () => {
+  const { ruleCv, cvAnswers, mergeCv, nameCase } = await import("../src/lib/cv.ts");
+  const text = [
+    "Karim BENJELLOUN",
+    "Né le 12/05/1986 à Rabat · Nationalité marocaine",
+    "Adresse : 14 rue Ibn Sina, Agdal, Rabat",
+  ].join("\n");
+  const rules = ruleCv(text);
+  assert.equal(rules.nationalite, "Marocaine");
+  assert.equal(rules.adresse, "14 rue Ibn Sina, Agdal, Rabat");
+  assert.equal(nameCase("EL AMRANI"), "El Amrani");
+  assert.equal(nameCase("BEN-JELLOUN"), "Ben-Jelloun");
+  assert.equal(nameCase("El Amrani"), "El Amrani");
+  // Le modèle n’a rendu ni l’adresse ni la nationalité : la lecture par règles complète.
+  const merged = mergeCv(
+    { prenom: "Karim", nom: "BENJELLOUN", diplomes: [], experiences: [] },
+    rules,
+  );
+  const fields = ["prenom", "nom", "adresse", "nationalite"].map((code) => ({ code }));
+  assert.deepEqual(cvAnswers(merged, fields), {
+    prenom: "Karim",
+    nom: "Benjelloun",
+    adresse: "14 rue Ibn Sina, Agdal, Rabat",
+    nationalite: "Marocaine",
+  });
+});

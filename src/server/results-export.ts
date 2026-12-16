@@ -17,21 +17,32 @@ const NAVY = "#0c1a3a",
   INK = "#17233d",
   MUTED = "#5a687d",
   LINE = "#dde4ed",
-  ZEBRA = "#f6f8fb",
-  CREAM = "#fcf5e4";
+  ZEBRA = "#f6f8fb";
 
 type Rule = {
-  nature: string;
-  numero: number;
+  id: string | null;
+  numero: number | null;
+  defaut: boolean;
   reference: string;
-  algorithme_code: string;
-  parametres: { coefficients?: Record<string, number>; decimales?: number };
+  parametres: {
+    coefficients?: Record<string, number>;
+    decimales?: number;
+    seuil?: number | null;
+  };
 } | null;
 type Data = {
   session: { libelle: string; campagne?: string; debute_le?: string; finit_le?: string };
   regle: Rule;
   items: ResultRow[];
+  /** Décisions déjà prises (admission), par candidature. */
+  decisions?: Record<string, "admis" | "non_admis">;
 };
+/** Libellés de la colonne « Décision » de l’Excel modifiable. */
+export const DECISION_LABELS = {
+  admis: "Admis",
+  non_admis: "Non admis",
+  attente: "À décider",
+} as const;
 export type Prepared = ReturnType<typeof prepareResults>;
 
 const presenceLabel = (p: string | null, inscrit: boolean) =>
@@ -65,7 +76,7 @@ export function prepareResults(data: Data, filters: ResultFilters) {
       notes: exams.map((x) => r.epreuves.find((e) => e.id === x.id)?.note ?? null),
       presences: exams.map((x) => {
         const e = r.epreuves.find((e) => e.id === x.id);
-        return presenceLabel(e?.presence ?? null, !!e?.commission_id);
+        return presenceLabel(e?.presence ?? null, !!e?.inscrit);
       }),
       details: r.epreuves
         .filter(
@@ -76,13 +87,19 @@ export function prepareResults(data: Data, filters: ResultFilters) {
         .map((e) => ({
           epreuve: e.libelle,
           jury: e.commission || "",
-          presence: presenceLabel(e.presence, !!e.commission_id),
+          presence: presenceLabel(e.presence, e.inscrit),
           evaluateurs: e.evaluations
             .map((v) => v.evaluateur + (v.note === null ? " (" + v.etat.replace("_", " ") + ")" : " : " + frNumber(v.note, 2)))
             .join(" · "),
           note: e.note,
         })),
       finale: r.note,
+      admissible: r.admissible,
+      /** Décision déjà prise (définitive) ou proposition selon le seuil. */
+      decision: data.decisions?.[r.candidature_id] ?? null,
+      proposition:
+        data.decisions?.[r.candidature_id] ??
+        (r.admissible === true ? "admis" : r.admissible === false ? "non_admis" : null),
       calcule: r.etat === "calcule",
       motifs: r.motifs,
       archive: !!r.instantane_id,
@@ -110,21 +127,21 @@ export function prepareResults(data: Data, filters: ResultFilters) {
       ? grades[(grades.length - 1) / 2]
       : (grades[grades.length / 2 - 1] + grades[grades.length / 2]) / 2
     : null;
-  const provisional = data.regle?.nature === "fictive";
+  const seuil = data.regle?.parametres.seuil ?? null;
   return {
     session: data.session.libelle,
     campagne: data.session.campagne || "",
     exportedAt: new Date(),
     rule: data.regle,
-    provisional,
-    ruleLabel: data.regle
-      ? `${provisional ? "Règle provisoire (à valider par l’ISCAE)" : "Règle officielle"} · version ${data.regle.numero}`
-      : "Aucune règle de calcul publiée",
-    method: data.regle
-      ? exams
-          .map((e) => `${e.libelle} × ${e.coefficient ?? "?"}`)
-          .join(" · ") + ` · arrondi à ${digits} décimale${digits > 1 ? "s" : ""}`
-      : "Les notes finales restent en attente tant qu’aucune règle n’est publiée.",
+    seuil,
+    ruleLabel:
+      !data.regle || data.regle.defaut
+        ? "Règle par défaut (épreuve écrite × 1, entretien oral × 1)"
+        : `Règle du responsable pédagogique · version ${data.regle.numero}`,
+    method:
+      exams.map((e) => `${e.libelle} × ${e.coefficient ?? 1}`).join(" · ") +
+      ` · arrondi à ${digits} décimale${digits > 1 ? "s" : ""}` +
+      (seuil !== null ? ` · seuil d’admission : ${frNumber(seuil, 2)} /20` : " · pas de seuil d’admission"),
     digits,
     exams,
     rows,
@@ -166,6 +183,8 @@ export function resultsCsv(p: Prepared) {
     "Candidat",
     ...p.exams.map((e) => `${e.libelle} /20`),
     "Note finale /20",
+    "Seuil atteint",
+    "Décision",
     "État",
     "Motifs d’attente",
     "Session",
@@ -179,6 +198,8 @@ export function resultsCsv(p: Prepared) {
     r.nom,
     ...r.notes.map((n) => frNumber(n, 2)),
     frNumber(r.finale, p.digits),
+    r.admissible === null ? "" : r.admissible ? "oui" : "non",
+    DECISION_LABELS[r.proposition ?? "attente"],
     r.calcule ? "Calculée" : "En attente",
     r.motifs.join(" | "),
     p.session,
@@ -212,7 +233,7 @@ function title(sheet: ExcelJS.Worksheet, p: Prepared, text: string, width: numbe
   sheet.mergeCells(3, 1, 3, Math.max(2, width - 2));
   const r = sheet.getCell(3, 1);
   r.value = p.ruleLabel + (p.filtered ? " · résultats filtrés" : "");
-  r.font = { size: 10, bold: true, color: { argb: argb(p.provisional ? GOLD_DARK : NAVY) } };
+  r.font = { size: 10, bold: true, color: { argb: argb(NAVY) } };
   sheet.addImage(logo, {
     tl: { col: Math.max(2, width - 2) + 0.1, row: 0.15 },
     ext: { width: 120, height: 42 },
@@ -258,15 +279,22 @@ export async function resultsXlsx(p: Prepared) {
     "Candidat",
     ...p.exams.map((e) => `${e.libelle}\n/20${e.coefficient !== null ? " · coef. " + e.coefficient : ""}`),
     "Note finale\n/20",
+    p.seuil !== null ? `Seuil\n${frNumber(p.seuil, 2)} atteint` : "Seuil\natteint",
+    "Décision\n(modifiable)",
     "État",
     "Motifs d’attente",
   ];
   const finalCol = 4 + p.exams.length;
+  const seuilCol = finalCol + 1,
+    decisionCol = finalCol + 2,
+    stateCol = finalCol + 3;
   title(sheet, p, "Résultats du concours · Executive MBA", heads.length, logo);
   sheet.getRow(4).height = 6;
   const hr = sheet.getRow(5);
   hr.values = heads;
   header(hr);
+  hr.getCell(decisionCol).fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(GOLD_DARK) } };
+  const choices = `"${DECISION_LABELS.admis},${DECISION_LABELS.non_admis},${DECISION_LABELS.attente}"`;
   p.rows.forEach((r, i) => {
     const row = sheet.addRow([
       r.rang,
@@ -274,13 +302,15 @@ export async function resultsXlsx(p: Prepared) {
       r.nom,
       ...r.notes,
       r.finale,
+      r.admissible === null ? "" : r.admissible ? "Oui" : "Non",
+      DECISION_LABELS[r.proposition ?? "attente"],
       r.calcule ? "Calculée" : "En attente",
       r.motifs.join("\n"),
     ]);
     row.height = Math.max(22, Math.min(90, 15 * Math.max(1, r.motifs.length)));
     row.eachCell({ includeEmpty: true }, (c, col) => {
       c.border = box;
-      c.alignment = { vertical: "middle", horizontal: col <= 2 || (col > 3 && col <= finalCol) ? "center" : "left", wrapText: col === heads.length };
+      c.alignment = { vertical: "middle", horizontal: col <= 2 || (col > 3 && col <= stateCol) ? "center" : "left", wrapText: col === heads.length };
       c.font = { size: 10.5, color: { argb: argb(INK) } };
       if (i % 2) c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: argb(ZEBRA) } };
       if (col > 3 && col <= finalCol) c.numFmt = "0.00";
@@ -288,9 +318,27 @@ export async function resultsXlsx(p: Prepared) {
     const fin = row.getCell(finalCol);
     fin.font = { size: 11.5, bold: true, color: { argb: argb(NAVY) } };
     fin.numFmt = p.digits === 0 ? "0" : "0." + "0".repeat(p.digits);
-    const state = row.getCell(finalCol + 1);
+    // Colonne « Décision » : liste déroulante, à compléter puis à réimporter.
+    const decision = row.getCell(decisionCol);
+    decision.dataValidation = {
+      type: "list",
+      allowBlank: true,
+      formulae: [choices],
+      showErrorMessage: true,
+      errorTitle: "Décision",
+      error: "Choisissez Admis, Non admis ou À décider.",
+    };
+    decision.protection = { locked: false };
+    decision.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF8E1" } };
+    decision.font = {
+      bold: true,
+      size: 10.5,
+      color: { argb: r.proposition === "admis" ? "FF166534" : r.proposition === "non_admis" ? "FF8C2536" : argb(MUTED) },
+    };
+    const state = row.getCell(stateCol);
     state.font = { bold: true, size: 10, color: { argb: r.calcule ? "FF166534" : "FF9A5B00" } };
     state.fill = { type: "pattern", pattern: "solid", fgColor: { argb: r.calcule ? "FFE8F7EE" : "FFFFF4E5" } };
+    row.getCell(seuilCol).font = { size: 10, bold: r.admissible === true, color: { argb: r.admissible ? "FF166534" : argb(MUTED) } };
     row.getCell(1).font = { bold: true, size: 10.5, color: { argb: argb(r.rang && r.rang <= 3 ? GOLD_DARK : INK) } };
     row.getCell(3).font = { bold: true, size: 10.5, color: { argb: argb(NAVY) } };
     row.getCell(heads.length).font = { size: 9, color: { argb: argb(MUTED) } };
@@ -311,13 +359,20 @@ export async function resultsXlsx(p: Prepared) {
       ],
     });
   }
+  const how = sheet.addRow([
+    "Colonne « Décision » : choisissez Admis, Non admis ou À décider pour chaque candidat, enregistrez le fichier puis importez-le dans « Admissions » : les candidats seront cochés, et vous confirmerez l’envoi des courriers.",
+  ]);
+  sheet.mergeCells(how.number, 1, how.number, heads.length);
+  how.getCell(1).font = { bold: true, size: 9.5, color: { argb: argb(GOLD_DARK) } };
+  how.getCell(1).alignment = { wrapText: true };
+  how.height = 30;
   const note = sheet.addRow([]);
   note.height = 8;
   const disclaimer = sheet.addRow([DISCLAIMER]);
   sheet.mergeCells(disclaimer.number, 1, disclaimer.number, heads.length);
   disclaimer.getCell(1).font = { italic: true, size: 9, color: { argb: argb(MUTED) } };
   sheet.columns = heads.map((_, i) => ({
-    width: i === 0 ? 8 : i === 1 ? 14 : i === 2 ? 28 : i === heads.length - 1 ? 60 : i === heads.length - 2 ? 14 : 15,
+    width: i === 0 ? 8 : i === 1 ? 16 : i === 2 ? 28 : i === heads.length - 1 ? 60 : i === decisionCol - 1 ? 16 : i === heads.length - 2 ? 14 : 13,
   }));
   printSetup(sheet, p, 5);
 
@@ -389,9 +444,10 @@ export async function resultsXlsx(p: Prepared) {
   block("Règle", p.ruleLabel, true);
   block("Référence", p.rule?.reference || "—");
   block("Poids des épreuves", p.method);
+  block("Seuil d’admission", p.seuil === null ? "Aucun seuil fixé" : frNumber(p.seuil, 2) + " /20 : les candidats ayant au moins cette note sont proposés « Admis ».");
   block(
     "Méthode",
-    "Chaque critère est ramené sur 20, puis pondéré. Les évaluateurs d’une même épreuve sont moyennés, puis les épreuves sont pondérées selon la règle. Une absence ne donne jamais de note implicite.",
+    "La note de l’oral est la somme des points de la grille (total sur 20). La note de l’écrit est saisie sur 20. Les épreuves sont ensuite pondérées selon la règle (1 et 1 par défaut). Une absence ne donne jamais de note implicite.",
   );
   section("Avertissement");
   block("", DISCLAIMER);
@@ -469,8 +525,8 @@ export function resultsPdf(p: Prepared) {
     const ruleText = `${p.ruleLabel}${p.rule?.reference ? " · réf. " + p.rule.reference : ""}\n${p.method}`;
     doc.font("regular").fontSize(9);
     const rh = doc.heightOfString(ruleText, { width: inner - 28 }) + 16;
-    doc.roundedRect(M, y, inner, rh, 6).fillAndStroke(p.provisional ? CREAM : "#f1f5fb", p.provisional ? "#e7cf8a" : LINE);
-    doc.font("semibold").fontSize(9).fillColor(p.provisional ? GOLD_DARK : NAVY).text(ruleText, M + 14, y + 8, { width: inner - 28, lineGap: 2 });
+    doc.roundedRect(M, y, inner, rh, 6).fillAndStroke("#f1f5fb", LINE);
+    doc.font("semibold").fontSize(9).fillColor(NAVY).text(ruleText, M + 14, y + 8, { width: inner - 28, lineGap: 2 });
     y += rh + 14;
 
     // Tableau.
@@ -565,17 +621,78 @@ export function resultsPdf(p: Prepared) {
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
-      if (p.provisional) {
-        doc.save();
-        doc.rotate(-24, { origin: [W / 2, H / 2] });
-        doc.font("bold").fontSize(76).fillColor(GOLD).fillOpacity(0.07).text("PROVISOIRE", 0, H / 2 - 50, { width: W, align: "center", lineBreak: false });
-        doc.restore();
-        doc.fillOpacity(1);
-      }
       doc.moveTo(M, H - 34).lineTo(W - M, H - 34).lineWidth(0.5).strokeColor(LINE).stroke();
       doc.font("regular").fontSize(7.5).fillColor(MUTED).text(`Groupe ISCAE · Executive MBA — ${DISCLAIMER}`, M, H - 27, { width: inner - 80, lineBreak: false, ellipsis: true });
       doc.text(`Page ${i - range.start + 1} / ${range.count}`, W - M - 80, H - 27, { width: 80, align: "right", lineBreak: false });
     }
     doc.end();
   });
+}
+
+/* --------------------------- Import des décisions --------------------------- */
+
+const norm = (v: unknown) =>
+  String(v ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+const cellText = (v: ExcelJS.CellValue): string => {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "object") {
+    if ("richText" in v) return v.richText.map((t) => t.text).join("");
+    if ("result" in v) return String(v.result ?? "");
+    if ("text" in v) return String(v.text ?? "");
+  }
+  return String(v);
+};
+
+/**
+ * Lit la colonne « Décision » de l’Excel des résultats complété par la
+ * coordination. Renvoie une décision par code candidat (rien n’est enregistré).
+ */
+export async function readDecisions(bytes: Buffer) {
+  const book = new ExcelJS.Workbook();
+  try {
+    await book.xlsx.load(bytes as unknown as ArrayBuffer);
+  } catch {
+    return { error: "Ce fichier n’est pas un classeur Excel (.xlsx) lisible." } as const;
+  }
+  for (const sheet of book.worksheets) {
+    let codeCol = 0,
+      decisionCol = 0,
+      headerRow = 0;
+    sheet.eachRow((row, n) => {
+      if (headerRow) return;
+      row.eachCell((cell, col) => {
+        const t = norm(cellText(cell.value));
+        if (t === "code" || t === "code candidat") codeCol = col;
+        if (t.startsWith("decision")) decisionCol = col;
+      });
+      if (codeCol && decisionCol) headerRow = n;
+      else codeCol = decisionCol = 0;
+    });
+    if (!headerRow) continue;
+    const items: { code: string; decision: "admis" | "non_admis" | null }[] = [];
+    const unknown: string[] = [];
+    sheet.eachRow((row, n) => {
+      if (n <= headerRow) return;
+      const code = cellText(row.getCell(codeCol).value).trim().toUpperCase();
+      if (!/^EMBA-[A-Z0-9]+$/.test(code)) return;
+      const d = norm(cellText(row.getCell(decisionCol).value));
+      const decision =
+        d === "admis" || d === "admise" || d === "oui"
+          ? "admis"
+          : d === "non admis" || d === "non admise" || d === "refuse" || d === "non"
+            ? "non_admis"
+            : null;
+      if (d && !decision && !d.startsWith("a decider")) unknown.push(code);
+      items.push({ code, decision });
+    });
+    return { items, unknown } as const;
+  }
+  return {
+    error: "Colonnes « Code » et « Décision » introuvables. Utilisez le fichier Excel téléchargé depuis « Résultats ».",
+  } as const;
 }

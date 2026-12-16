@@ -11,7 +11,7 @@ export default async function Page() {
   if (!has("coordination") && !has("candidat")) {
     if (has("admin_technique")) redirect("/administration");
     if (has("admin_fonctionnel")) redirect("/configuration");
-    if (has("evaluateur")) redirect("/evaluations");
+    if (has("evaluateur") || has("correcteur_ecrit")) redirect("/evaluations");
   }
   return <Dashboard />;
 }

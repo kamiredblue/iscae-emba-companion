@@ -203,7 +203,7 @@ async function profiles(actor: Actor) {
     `SELECT d.id,d.statut,c.libelle AS campagne,ca.code_candidat,u.name,
       (SELECT json_object_agg(q.code,r.valeur) FROM reponse r JOIN question_version q ON q.id=r.question_version_id WHERE r.candidature_id=d.id) AS answers,
       (SELECT json_agg(json_build_object('id',p.id,'code',k.code,'mime',p.mime)) FROM piece p JOIN categorie_piece_version k ON k.id=p.categorie_version_id
-        WHERE p.candidature_id=d.id AND k.code IN ('cv','motivation') AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id)) AS pieces
+        WHERE p.candidature_id=d.id AND k.code IN ('cv','motivation') AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id) AND p.retire_le IS NULL) AS pieces
     FROM candidature d JOIN campagne c ON c.id=d.campagne_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id
     WHERE d.statut<>'brouillon' AND EXISTS(SELECT 1 FROM perimetre_coord p WHERE p.compte_id=$1 AND p.campagne_id=d.campagne_id)
     ORDER BY u.name LIMIT 3000`,

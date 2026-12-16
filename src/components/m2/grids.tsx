@@ -66,15 +66,16 @@ export function ConfigurationPage({
   };
   return (
     <>
-      <p className="eyebrow">ADMINISTRATION FONCTIONNELLE</p>
-      <h1>Grilles et règles</h1>
+      <p className="eyebrow">RESPONSABLE PÉDAGOGIQUE EXECUTIVE MBA</p>
+      <h1>Grille de l’oral et règle de calcul</h1>
       <p className="lead">
-        Préparez ici ce qui sert à noter les candidats : les grilles de notation
-        (les critères notés) et la règle de calcul de la note finale.
+        L’épreuve écrite est notée directement sur 20 (pas de grille).
+        L’entretien oral est noté avec une grille en points dont le total fait
+        20. La note finale combine l’écrit et l’oral (1 et 1 par défaut).
       </p>
       <nav className="page-tabs" aria-label="Rubriques">
         {[
-          ["grilles", "1. Grilles de notation"],
+          ["grilles", "1. Grille de l’oral"],
           ["regles", "2. Règle de calcul"],
         ].map(([key, name]) => (
           <button
@@ -105,14 +106,16 @@ function GridsTab({ initial }: { initial?: string }) {
     <>
       <section className="panel">
         <h2 className="with-help">
-          Grilles de notation
-          <Help text="Une grille de notation est la liste des critères notés pendant une épreuve, par exemple « Analyse » sur 20 et « Expression » sur 10." />
+          Grille de l’entretien oral
+          <Help text="La grille est la liste de ce que le jury note pendant l’oral, avec des points. Exemple : présentation 5 points, échange 6 points, projet 9 points = 20 points. La note de l’oral est la somme des points." />
         </h2>
         <ol className="mini-steps">
           <li>Créez la grille et donnez-lui un nom.</li>
-          <li>Ajoutez les critères (ce qu’on note) avec leur note maximum.</li>
           <li>
-            Publiez-la : la coordination pourra la choisir pour une épreuve.
+            Ajoutez ce qui est noté avec ses points : le total doit faire 20.
+          </li>
+          <li>
+            Publiez-la : la dernière grille publiée sert pour les oraux à venir.
           </li>
         </ol>
         <Feedback {...a} />
@@ -139,14 +142,14 @@ function GridsTab({ initial }: { initial?: string }) {
           >
             <Field
               label="Nom de la grille"
-              help="Un nom clair qui dit à quoi sert la grille. Exemple : « Grille de l’écrit 2027 »."
+              help="Un nom clair qui dit à quoi sert la grille. Exemple : « Grille de l’oral 2027 »."
             >
               <input
                 required
                 maxLength={200}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Ex. Grille de l’écrit 2027"
+                placeholder="Ex. Grille de l’oral 2027"
               />
             </Field>
             <div className="form-actions">
@@ -259,10 +262,13 @@ const blank = (): EditCriterion => ({
   code: "",
   libelle: "",
   noteMin: 0,
-  noteMax: 20,
+  noteMax: 5,
   coefficient: 1,
   commentaireRequis: false,
 });
+/** Total des points d’une grille (chaque critère va de 0 à ses points). */
+const totalOf = (list: EditCriterion[]) =>
+  Math.round(list.reduce((n, c) => n + (c.noteMax - c.noteMin), 0) * 100) / 100;
 function GridForm({
   grid,
   reload,
@@ -305,24 +311,21 @@ function GridForm({
     if (names.some((n) => !n)) return "Chaque critère doit avoir un nom.";
     if (new Set(names).size !== names.length)
       return "Deux critères portent le même nom.";
-    const bad = criteria.find((c) => !(c.noteMax > c.noteMin));
+    const bad = criteria.find((c) => !(c.noteMax > 0));
     if (bad)
-      return (
-        "« " +
-        bad.libelle +
-        " » : la note maximum doit être plus grande que la note minimum."
-      );
-    if (criteria.some((c) => !(c.coefficient > 0)))
-      return "Le poids de chaque critère doit être plus grand que 0.";
+      return "« " + bad.libelle + " » : indiquez un nombre de points plus grand que 0.";
     return "";
   }
+  const total = totalOf(criteria);
   async function save() {
     const taken = criteria.map((c) => c.code).filter(Boolean);
+    // Grille en points : minimum 0, sans coefficient.
     const criteres = criteria.map((c) => {
-      if (c.code) return { ...c, libelle: c.libelle.trim() };
+      const points = { ...c, noteMin: 0, coefficient: 1, libelle: c.libelle.trim() };
+      if (c.code) return points;
       const code = criterionCode(c.libelle, taken);
       taken.push(code);
-      return { ...c, code, libelle: c.libelle.trim() };
+      return { ...points, code };
     });
     return send<Grid>("grilles/" + grid.id, "PATCH", {
       revision: grid.revision,
@@ -342,9 +345,8 @@ function GridForm({
         <table className="mini">
           <thead>
             <tr>
-              <th>Critère</th>
-              <th>Barème</th>
-              <th>Poids</th>
+              <th>Ce qui est noté</th>
+              <th>Points</th>
               <th>Commentaire</th>
             </tr>
           </thead>
@@ -353,12 +355,21 @@ function GridForm({
               <tr key={c.code}>
                 <td>{c.libelle}</td>
                 <td>
-                  de {grade(c.noteMin)} à {grade(c.noteMax)}
+                  {grade(c.noteMax - c.noteMin)}
+                  {c.coefficient !== 1 ? " (poids " + grade(c.coefficient) + ")" : ""}
                 </td>
-                <td>{grade(c.coefficient)}</td>
                 <td>{c.commentaireRequis ? "Conseillé" : "Facultatif"}</td>
               </tr>
             ))}
+            <tr>
+              <td>
+                <strong>Total</strong>
+              </td>
+              <td>
+                <strong>{grade(total)} points</strong>
+              </td>
+              <td />
+            </tr>
           </tbody>
         </table>
         <Feedback {...a} />
@@ -428,47 +439,17 @@ function GridForm({
               />
             </Field>
             <Field
-              label="Note minimum"
-              help="La plus petite note possible pour ce critère. En général 0."
+              label="Points"
+              help="Le nombre de points de ce critère. Exemple : 5. Le jury donne une note entre 0 et ce nombre (demi-points possibles). Le total de tous les critères doit faire 20."
             >
               <input
                 type="number"
-                min="0"
-                max="1000"
-                step="any"
-                required
-                value={c.noteMin}
-                onChange={(e) => update(i, "noteMin", Number(e.target.value))}
-              />
-            </Field>
-            <Field
-              label="Note maximum"
-              help="La meilleure note possible pour ce critère. Exemple : 20."
-            >
-              <input
-                type="number"
-                min="0"
-                max="1000"
-                step="any"
+                min="0.5"
+                max="20"
+                step="0.5"
                 required
                 value={c.noteMax}
                 onChange={(e) => update(i, "noteMax", Number(e.target.value))}
-              />
-            </Field>
-            <Field
-              label="Poids"
-              help="L’importance du critère dans la note de l’épreuve. Un critère de poids 2 compte deux fois plus qu’un critère de poids 1."
-            >
-              <input
-                type="number"
-                min="0.001"
-                max="1000"
-                step="any"
-                required
-                value={c.coefficient}
-                onChange={(e) =>
-                  update(i, "coefficient", Number(e.target.value))
-                }
               />
             </Field>
           </div>
@@ -499,6 +480,14 @@ function GridForm({
           </div>
         </fieldset>
       ))}
+      <p className={"grid-total" + (total === 20 ? " ok" : " warn")} role="status">
+        Total : <strong>{grade(total)} / 20 points</strong>
+        {total === 20
+          ? " ✓ la grille peut être publiée."
+          : total < 20
+            ? " · il manque " + grade(20 - total) + " point(s) pour arriver à 20."
+            : " · " + grade(total - 20) + " point(s) de trop : le total doit faire 20."}
+      </p>
       <Feedback {...a} />
       <div className="form-actions">
         <button
@@ -520,7 +509,11 @@ function GridForm({
           className="primary"
           disabled={a.busy}
           onClick={() => {
-            const problem = check();
+            const problem =
+              check() ||
+              (total !== 20
+                ? "Le total des points doit faire exactement 20 (actuellement " + grade(total) + ")."
+                : "");
             if (problem) return a.setError(problem);
             if (
               !window.confirm(
@@ -534,12 +527,12 @@ function GridForm({
                 revision,
               });
               await reload();
-            }, "Grille publiée : la coordination peut maintenant la choisir pour une épreuve.");
+            }, "Grille publiée : elle sert maintenant pour les entretiens oraux à venir.");
           }}
         >
           Publier la grille
         </button>
-        <Help text="Publier rend la grille utilisable par la coordination. Si une version précédente était publiée, elle est remplacée pour les nouvelles épreuves." />
+        <Help text="Publier rend la grille utilisable pour l’oral. La dernière grille publiée est utilisée pour les jurys dont l’oral n’est pas encore planifié ; les oraux déjà planifiés gardent leur grille." />
       </div>
     </form>
   );
@@ -554,7 +547,7 @@ function RulesTab() {
     <section className="panel">
       <h2 className="with-help">
         Règle de calcul de la note finale
-        <Help text="Chaque session de concours a sa propre règle : le poids de chaque épreuve et l’arrondi. Une nouvelle version remplace la précédente ; les anciennes restent consultables." />
+        <Help text="Chaque session (année universitaire) a sa règle : le poids de l’écrit et de l’oral (1 et 1 par défaut), l’arrondi et, si vous le souhaitez, un seuil d’admission automatique. Une nouvelle version remplace la précédente ; les anciennes restent consultables." />
       </h2>
       <Loading
         loading={sessions.loading && !sessions.data}
@@ -562,16 +555,17 @@ function RulesTab() {
       />
       {sessions.data && !items.length && (
         <p className="notice">
-          Aucune session de concours n’existe encore. La coordination la crée
-          dans le menu « Concours ».
+          Aucune session n’existe encore. La Coordination Concours la crée dans
+          le menu « Concours ».
         </p>
       )}
       {items.length > 0 && (
-        <Field label="Session" help="Le concours concerné par la règle.">
+        <Field label="Session" help="L’année universitaire concernée par la règle.">
           <select value={current} onChange={(e) => setId(e.target.value)}>
             {items.map((s) => (
               <option key={s.id} value={s.id}>
-                {s.libelle} · {s.campagne} · {label(labels.session, s.etat)}
+                {s.annee ? "Session " + s.annee : s.libelle} ·{" "}
+                {label(labels.session, s.etat)}
               </option>
             ))}
           </select>

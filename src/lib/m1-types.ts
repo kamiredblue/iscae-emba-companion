@@ -60,6 +60,11 @@ export type Question = {
     libelleSelon?: { question: string; valeurs: Record<string, string> };
     /** Avertissement affiché quand la réponse (nombre) est inférieure à `valeur`. */
     alerteMin?: { valeur: number; message: string };
+    /**
+     * Réponse ou pièce : le dépôt exige soit cette réponse, soit une pièce de la
+     * catégorie indiquée (par exemple la motivation écrite OU la lettre en PDF).
+     */
+    ouPiece?: string;
   };
   ordre: number;
 };
@@ -70,6 +75,8 @@ export type Category = {
   obligatoire: boolean;
   formats: string[];
   max_octets: number;
+  /** Plusieurs fichiers acceptés (attestations de travail…) au lieu d’un seul. */
+  multiple?: boolean;
 };
 export type Piece = {
   id: string;

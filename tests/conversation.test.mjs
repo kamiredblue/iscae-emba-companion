@@ -8,6 +8,7 @@ import {
   isYes,
   naturalQuestion,
   nextQuestion,
+  noneLabel,
   parseDate,
   progressOf,
   yesLabel,
@@ -100,11 +101,16 @@ test("questions posées en langage courant, enchaînement et avancement", () => 
   const prenom = q("prenom", "Prénom", "texte", { ordre: 1 });
   const diplome = q("degree", "Dernier diplôme obtenu", "texte", { ordre: 2, rubrique: "Études" });
   const groupe = q("autres", "Autres formations", "groupe", { ordre: 3, obligatoire: false });
-  const list = [diplome, prenom, nom, groupe];
+  // Sexe et secteur ne sont jamais demandés : ils sont déduits par le serveur.
+  const sexe = q("sexe", "Sexe", "choix", { ordre: 1, options: { choix: ["Femme", "Homme"] } });
+  const secteur = q("secteur", "Secteur", "choix", { ordre: 4, options: { choix: ["Autre"] } });
+  const list = [diplome, prenom, nom, groupe, sexe, secteur];
   assert.equal(nextQuestion(list, {}).code, "nom");
   assert.equal(nextQuestion(list, { nom: "A" }, ["prenom"]).code, "degree");
-  assert.equal(nextQuestion(list, { nom: "A", prenom: "B", degree: "C" }), null);
-  assert.deepEqual(progressOf(list, { nom: "A" }), { done: 1, total: 3 });
+  // La liste « autres formations » est posée ; une liste vide vaut « aucune ».
+  assert.equal(nextQuestion(list, { nom: "A", prenom: "B", degree: "C" }).code, "autres");
+  assert.equal(nextQuestion(list, { nom: "A", prenom: "B", degree: "C", autres: [] }), null);
+  assert.deepEqual(progressOf(list, { nom: "A" }), { done: 1, total: 4 });
   const turn = composeTurn({ opening: "Impeccable !", previous: nom, next: prenom, n: 1 });
   assert.equal(turn, "Impeccable ! **Et votre prénom ?**");
   const section = composeTurn({ opening: "Merci !", previous: prenom, next: diplome, n: 2 });
@@ -113,4 +119,22 @@ test("questions posées en langage courant, enchaînement et avancement", () => 
     composeTurn({ opening: "Parfait.", previous: nom, next: q("tel", "Téléphone", "texte"), n: 0 }),
     /^Parfait\. \*\*Maintenant, à quel numéro/,
   );
+});
+
+test("listes : « non » vaut aucune, question et aide adaptées", () => {
+  const formations = q("autres_etudes", "Autres formations suivies après ce diplôme", "groupe", {
+    obligatoire: false,
+    options: { element: "Formation", champs: [{ code: "intitule", libelle: "Formation", type: "texte" }] },
+  });
+  for (const t of ["non", "Non, aucune autre formation", "aucune", "rien d’autre", "c’est tout"])
+    assert.deepEqual(directAnswer(formations, t), { value: [] }, t);
+  assert.equal(directAnswer(formations, "Un certificat PMP en 2019"), null);
+  assert.match(naturalQuestion(formations), /d’autres formations/);
+  assert.equal(noneLabel(formations), "Non, aucune autre formation");
+  const experiences = q("autres_experiences", "Autres expériences professionnelles", "groupe", {
+    obligatoire: false,
+    options: { element: "Expérience" },
+  });
+  assert.match(naturalQuestion(experiences), /autres expériences/);
+  assert.ok(!/années d’expérience/.test(naturalQuestion(experiences)));
 });

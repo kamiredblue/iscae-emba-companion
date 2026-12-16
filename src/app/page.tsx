@@ -50,7 +50,7 @@ const faq = [
   ],
   [
     "Quels documents dois-je préparer ?",
-    "Votre CV et une note de synthèse sur votre expérience, une lettre de motivation, la copie de vos diplômes et de votre CIN, une attestation de travail, des photos d’identité, deux lettres de recommandation (dont une de l’employeur) et, le cas échéant, les équivalences et un score TOEFL ou GMAT.",
+    "Votre CV, la copie de vos diplômes et de votre pièce d’identité, une attestation de travail, une photo d’identité, deux lettres de recommandation (dont une de l’employeur), le justificatif de paiement des frais de dossier (1 000 DH, non remboursables) et, le cas échéant, les équivalences et un score TOEFL ou GMAT. Pour la motivation, écrivez-la directement dans le formulaire ou joignez une lettre en PDF : l’un ou l’autre suffit.",
   ],
   [
     "Combien de temps faut-il pour remplir le dossier ?",

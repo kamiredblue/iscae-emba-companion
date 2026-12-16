@@ -83,6 +83,26 @@ export function sectionsOf<T extends Q & { rubrique: string }>(questions: T[]) {
   }));
 }
 
+/**
+ * Réponses « texte OU pièce » encore manquantes : ni réponse, ni pièce de la
+ * catégorie de remplacement (exemple : motivation écrite ou lettre en PDF).
+ */
+export function alternativesMissing(
+  questions: Q[],
+  answers: Record<string, unknown>,
+  categories: { id: string; code: string; libelle: string }[],
+  pieces: { categorie_version_id: string }[],
+) {
+  return questions.flatMap((q) => {
+    const code = q.options?.ouPiece;
+    if (!code || !isEmptyAnswer(answers[q.code])) return [];
+    const category = categories.find((c) => c.code === code);
+    if (!category) return [];
+    if (pieces.some((p) => p.categorie_version_id === category.id)) return [];
+    return [{ code: q.code, libelle: q.libelle, piece: category.libelle }];
+  });
+}
+
 /** Une réponse obligatoire est-elle encore à compléter ? */
 export function missingRequired(q: Q, v: unknown) {
   if (!q.obligatoire) return false;
@@ -101,6 +121,7 @@ const plain = (s: string) =>
 /** Mots du nom de fichier qui désignent chaque catégorie de pièce (ordre = priorité). */
 const FILE_HINTS: [string[], RegExp][] = [
   [["recommandations"], /\b(recommandations?|recommendations?|references?)\b/],
+  [["paiement"], /\b(paiement|payment|virement|versement|recu|quittance|frais|receipt)\b/],
   [["motivation"], /\b(motivation|cover|lettre)\b/],
   [["cv"], /\b(cv|curriculum|vitae|resume)\b/],
   [

@@ -140,8 +140,11 @@ export function ruleCv(text: string): CvProfile {
   if (phone) profile.telephone = phone[0].trim();
   const adresse = labeled("adresse");
   if (adresse) profile.adresse = clean(adresse).slice(0, 200);
-  const nationalite = labeled("nationalit[ée]");
-  if (nationalite) profile.nationalite = clean(nationalite.split(/[,;|]/)[0]);
+  // « Nationalité : marocaine », « Nationalité marocaine » ou « de nationalité marocaine ».
+  const nationalite =
+    labeled("nationalit[ée]") ??
+    text.match(/nationalit[ée]\s+([\p{L}-]{4,30})/iu)?.[1];
+  if (nationalite) profile.nationalite = capitalized(clean(nationalite.split(/[,;|·]/)[0]));
   const born = text.match(
     /n[ée]e?\s+le\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|(?:1er|\d{1,2})\s+[a-zéû]+\.?\s+\d{4})/i,
   );
@@ -198,6 +201,29 @@ const isDegree = (d: CvDegree) =>
 
 type Field = { code: string; type: string; options?: { champs?: { code: string }[] } };
 
+/** « marocaine » → « Marocaine ». */
+const capitalized = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** Nom écrit en capitales dans le CV : « EL AMRANI » → « El Amrani ». */
+export const nameCase = (s: string | undefined) =>
+  s && s === s.toUpperCase() && /\p{Lu}{2}/u.test(s)
+    ? s.toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu, (_, sep, c) => sep + c.toUpperCase())
+    : s;
+
+/**
+ * Profil lu par le modèle, complété par la lecture par règles pour les champs
+ * simples que le modèle a laissés vides (adresse, nationalité…).
+ */
+export function mergeCv(model: CvProfile, rules: CvProfile): CvProfile {
+  const merged = { ...model };
+  for (const k of ["prenom", "nom", "telephone", "adresse", "nationalite", "naissance"] as const)
+    if (!merged[k] && rules[k]) merged[k] = rules[k];
+  if (!merged.typePiece && rules.typePiece && rules.numeroPiece) {
+    merged.typePiece = rules.typePiece;
+    merged.numeroPiece = rules.numeroPiece;
+  }
+  return merged;
+}
+
 /**
  * Correspondance entre le profil lu et les champs de la version du formulaire.
  * Seuls les champs présents dans cette version sont proposés.
@@ -212,11 +238,11 @@ export function cvAnswers(
   const put = (code: string, v: unknown) => {
     if (has(code) && v !== undefined && v !== null && v !== "") values[code] = v;
   };
-  put("prenom", profile.prenom);
-  put("nom", profile.nom);
+  put("prenom", nameCase(profile.prenom));
+  put("nom", nameCase(profile.nom));
   put("telephone", profile.telephone);
   put("adresse", profile.adresse);
-  put("nationalite", profile.nationalite);
+  put("nationalite", profile.nationalite && capitalized(profile.nationalite));
   put("naissance", profile.naissance);
   if (profile.typePiece && profile.numeroPiece && has("type_piece_identite")) {
     put("type_piece_identite", profile.typePiece);
