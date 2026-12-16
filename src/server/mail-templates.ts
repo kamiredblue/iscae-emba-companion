@@ -106,36 +106,54 @@ export type ConvocationMail = {
   debut: string;
   fin: string;
   lieu: string;
-  commission: string;
   reference: string;
   accueil_minutes: number;
   documents: string[];
   consignes: string[];
+  /** Objet et introduction du modèle (textes déjà personnalisés). */
+  mailObjet?: string;
+  mailIntro?: string;
 };
 
+/** Paragraphes d’un texte saisi (séparés par une ligne vide), échappés pour le HTML. */
+export const paragraphs = (text: string) =>
+  text
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => escapeHtml(p).replace(/\n/g, "<br>"));
+
+/** Convocation : le jury n’est jamais indiqué (anonymat), seulement l’heure et le lieu. */
 export function convocationEmail(d: ConvocationMail, siteUrl: string): MailContent {
   const oral = d.type === "oral";
-  const kind = oral ? "l’entretien oral devant le jury" : "l’épreuve écrite";
+  const kind = oral ? "l’entretien oral" : "l’épreuve écrite";
   const welcome = new Date(new Date(d.debut).getTime() - d.accueil_minutes * 60000);
   const rows: [string, string][] = [
     ["Épreuve", d.epreuve],
     ["Date", longDay(d.debut)],
-    ["Horaire", `de ${hour(d.debut)} à ${hour(d.fin)}`],
-    ["Accueil", `à partir de ${hour(welcome)} (${d.accueil_minutes} min avant)`],
+    oral
+      ? ["Passage", `à ${hour(d.debut)}`]
+      : ["Horaire", `de ${hour(d.debut)} à ${hour(d.fin)}`],
+    ...(d.accueil_minutes > 0
+      ? ([["Accueil", `à partir de ${hour(welcome)} (${d.accueil_minutes} min avant)`]] as [string, string][])
+      : []),
     ["Lieu", d.lieu],
-    ...(oral ? ([["Jury", d.commission]] as [string, string][]) : []),
   ];
   const link = espace(siteUrl);
-  const subject = `Votre convocation · ${d.epreuve} · ${longDay(d.debut).toLowerCase()} à ${hour(d.debut)}`;
+  const subject =
+    d.mailObjet ||
+    `Votre convocation · ${d.epreuve} · ${longDay(d.debut).toLowerCase()} à ${hour(d.debut)}`;
+  const intro = d.mailIntro
+    ? paragraphs(d.mailIntro)
+    : [
+        `Vous êtes convoqué(e) à <strong>${kind}</strong> ${escapeHtml(concoursDe(d.session))}. Voici l’essentiel à retenir :`,
+      ];
   const html = layout({
     preheader: `${longDay(d.debut)} à ${hour(d.debut)} · ${d.lieu}. Votre convocation est jointe.`,
     eyebrow: "EXECUTIVE MBA · CONCOURS D’ENTRÉE",
     title: `Bonjour ${d.prenom}, voici votre convocation`,
     accent: "gold",
-    intro: [
-      `Votre dossier de candidature à l’Executive MBA du Groupe ISCAE a été déclaré <strong>recevable</strong> : félicitations pour cette première étape !`,
-      `Vous êtes convoqué(e) à <strong>${kind}</strong> ${escapeHtml(concoursDe(d.session))}. Voici l’essentiel à retenir :`,
-    ],
+    intro,
     card: { title: oral ? "VOTRE ENTRETIEN" : "VOTRE ÉPREUVE", rows },
     button: {
       label: "Voir ma convocation dans mon espace",
@@ -143,13 +161,10 @@ export function convocationEmail(d: ConvocationMail, siteUrl: string): MailConte
       note: "Votre convocation officielle est <strong>jointe à cet e-mail (PDF)</strong>. Imprimez-la ou gardez-la sur votre téléphone : elle vous sera demandée à l’accueil.",
     },
     boxes: [
-      { title: "À APPORTER LE JOUR J", items: d.documents },
-      { title: "BON À SAVOIR", items: d.consignes },
+      ...(d.documents.length ? [{ title: "À APPORTER LE JOUR J", items: d.documents }] : []),
+      ...(d.consignes.length ? [{ title: "BON À SAVOIR", items: d.consignes }] : []),
     ],
     outro: [
-      oral
-        ? "Le jury souhaite surtout mieux vous connaître : votre parcours, vos responsabilités et ce que vous attendez du programme. Venez tel(le) que vous êtes, avec votre projet en tête."
-        : "Prenez le temps de bien lire chaque sujet : la clarté du raisonnement compte autant que la réponse.",
       "En cas d’empêchement, prévenez-nous le plus tôt possible en répondant simplement à cet e-mail. Nous vous souhaitons une excellente préparation.",
     ],
     footer: `Référence ${escapeHtml(d.reference)} · Identifiant candidat ${escapeHtml(d.candidat_code)} · ${escapeHtml(d.campagne)}`,
@@ -157,28 +172,45 @@ export function convocationEmail(d: ConvocationMail, siteUrl: string): MailConte
   const text = [
     `Bonjour ${d.prenom},`,
     "",
-    "Votre dossier de candidature à l’Executive MBA du Groupe ISCAE a été déclaré recevable : félicitations pour cette première étape !",
-    `Vous êtes convoqué(e) à ${kind} ${concoursDe(d.session)}.`,
+    d.mailIntro || `Vous êtes convoqué(e) à ${kind} ${concoursDe(d.session)}.`,
     "",
     ...rows.map(([k, v]) => `${k} : ${v}`),
     "",
     "Votre convocation officielle est jointe à cet e-mail (PDF). Elle est aussi dans votre espace candidat :",
     link,
-    "",
-    "À apporter :",
-    ...d.documents.map((x) => "- " + x),
-    "",
-    "Bon à savoir :",
-    ...d.consignes.map((x) => "- " + x),
+    ...(d.documents.length ? ["", "À apporter :", ...d.documents.map((x) => "- " + x)] : []),
+    ...(d.consignes.length ? ["", "Bon à savoir :", ...d.consignes.map((x) => "- " + x)] : []),
     "",
     "En cas d’empêchement, prévenez-nous le plus tôt possible en répondant à cet e-mail.",
     "",
     "Bien cordialement,",
-    "La Coordination de l’Executive MBA — Groupe ISCAE",
+    "La Coordination Concours de l’Executive MBA — Groupe ISCAE",
     "",
     `Référence ${d.reference}`,
   ].join("\n");
   return { subject, html, text };
+}
+
+/* ---------- Lettre de présélection ---------- */
+
+/** E-mail de présélection : objet et message écrits par la Coordination Concours. */
+export function preselectionEmail(
+  d: { objet: string; message: string; code: string; annee: string },
+  siteUrl: string,
+): MailContent {
+  const link = espace(siteUrl);
+  const html = layout({
+    preheader: "Votre dossier est retenu pour le concours d’entrée de l’Executive MBA.",
+    eyebrow: "EXECUTIVE MBA · PRÉSÉLECTION",
+    title: "Vous êtes présélectionné(e)",
+    accent: "gold",
+    intro: paragraphs(d.message),
+    button: { label: "Ouvrir mon espace candidat", href: link },
+    footer: `Identifiant candidat ${escapeHtml(d.code)}${d.annee ? " · Session " + escapeHtml(d.annee) : ""}`,
+    signature: `Bien cordialement,<br><strong style="color:#0c1a3a">La Coordination Concours · Executive MBA</strong><br><span style="color:#5a687d">Groupe ISCAE · Casablanca</span>`,
+  });
+  const text = [d.message, "", "Votre espace candidat : " + link, "", "La Coordination Concours · Executive MBA — Groupe ISCAE"].join("\n");
+  return { subject: d.objet, html, text };
 }
 
 /* ---------- Décision après le concours ---------- */
@@ -243,7 +275,7 @@ export function decisionEmail(d: LetterSnapshot, siteUrl: string): MailContent {
       href: link,
       note: "Connectez-vous avec votre adresse e-mail habituelle.",
     },
-    boxes: [{ title: "VOS PROCHAINES ÉTAPES", items: NEXT_STEPS }],
+    boxes: [{ title: d.modele?.etapesTitre || "VOS PROCHAINES ÉTAPES", items: d.modele?.etapes ?? NEXT_STEPS }],
     outro: ["Toute l’équipe de l’Executive MBA vous adresse ses plus chaleureuses félicitations et se réjouit de vous accueillir très bientôt."],
     footer: `Référence ${escapeHtml(d.reference)} · Pour votre confidentialité, la lettre n’est pas jointe : elle se télécharge uniquement après connexion à votre espace.`,
   });
@@ -258,7 +290,7 @@ export function decisionEmail(d: LetterSnapshot, siteUrl: string): MailContent {
     link,
     "",
     "Vos prochaines étapes :",
-    ...NEXT_STEPS.map((s, i) => `${i + 1}. ${s}`),
+    ...(d.modele?.etapes ?? NEXT_STEPS).map((s, i) => `${i + 1}. ${s}`),
     "",
     "Toute l’équipe vous félicite et se réjouit de vous accueillir très bientôt.",
     "",

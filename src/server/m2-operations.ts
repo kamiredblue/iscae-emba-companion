@@ -2,41 +2,41 @@ import type { Actor } from "./auth.ts";
 import { query, transaction } from "./db.ts";
 import { ensure } from "./errors.ts";
 import { assignmentFor, role, traceM2 } from "./m2-access.ts";
-import {
-  ACCUEIL_MINUTES,
-  consignes,
-  convocationReference,
-  documentsAPresenter,
-} from "./convocation-content.ts";
+import { convocationReference } from "./convocation-content.ts";
+import { templateFor } from "./modeles.ts";
+import { fillContent } from "../lib/modeles.ts";
+import { hour, longDay } from "./mail-templates.ts";
 
+/**
+ * Crée la convocation d’une inscription à partir du modèle courant (écrit ou
+ * oral). Le jury n’y figure jamais : seuls la date, l’heure (de passage pour
+ * l’oral) et le lieu sont indiqués. Le texte et la mise en page sont figés.
+ */
 export async function generateConvocation(actor: Actor, assignmentId: string) {
   return transaction(async (c) => {
     const a = await assignmentFor(c, actor, assignmentId, true);
-    const template = (
-      await c.query(
-        "SELECT * FROM modele_message WHERE code='convocation' AND publie_le IS NOT NULL ORDER BY version DESC LIMIT 1 FOR SHARE",
-      )
-    ).rows[0];
-    ensure(
-      template,
-      422,
-      "MODELE_MANQUANT",
-      "Aucun modèle de convocation n’est disponible. Contactez l’administrateur.",
-    );
+    // Une seule convocation par version du planning : pas de doublon si l’on clique deux fois.
     const existing = (
       await c.query(
-        "SELECT * FROM convocation WHERE affectation_id=$1 AND modele_id=$2 AND revision_plan=$3",
-        [a.id, template.id, a.revision],
+        "SELECT * FROM convocation WHERE affectation_id=$1 AND revision_plan=$2 ORDER BY numero DESC LIMIT 1",
+        [a.id, a.revision],
       )
     ).rows[0];
     if (existing) return existing;
     const info = (
       await c.query(
-        `SELECT a.candidature_id,u.name AS candidat,ca.code_candidat AS candidat_code,ca.compte_id,s.libelle AS session,cp.libelle AS campagne,e.libelle AS epreuve,e.type,cr.debut,cr.fin,cr.lieu,co.libelle AS commission
-  FROM affectation a JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id JOIN session_concours s ON s.id=a.session_id JOIN campagne cp ON cp.id=a.campagne_id JOIN epreuve e ON e.id=a.epreuve_id JOIN creneau cr ON cr.id=a.creneau_id JOIN commission co ON co.id=cr.commission_id WHERE a.id=$1`,
+        `SELECT a.candidature_id,u.name,ca.code_candidat AS candidat_code,s.libelle AS session,cp.libelle AS campagne,cp.annee,
+          e.libelle AS epreuve,e.type,COALESCE(a.passage_debut,cr.debut) AS debut,COALESCE(a.passage_fin,cr.fin) AS fin,cr.lieu,
+          (SELECT r.valeur #>> '{}' FROM reponse r JOIN question_version q ON q.id=r.question_version_id WHERE r.candidature_id=d.id AND q.code='prenom') AS prenom,
+          (SELECT r.valeur #>> '{}' FROM reponse r JOIN question_version q ON q.id=r.question_version_id WHERE r.candidature_id=d.id AND q.code='nom') AS nom
+  FROM affectation a JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id JOIN session_concours s ON s.id=a.session_id JOIN campagne cp ON cp.id=a.campagne_id JOIN epreuve e ON e.id=a.epreuve_id JOIN creneau cr ON cr.id=a.creneau_id WHERE a.id=$1`,
         [a.id],
       )
     ).rows[0];
+    const template = await templateFor(
+      c,
+      info.type === "oral" ? "convocation_oral" : "convocation_ecrit",
+    );
     const numero = Number(
       (
         await c.query(
@@ -45,16 +45,40 @@ export async function generateConvocation(actor: Actor, assignmentId: string) {
         )
       ).rows[0].n,
     );
+    const full = [info.prenom, info.nom].filter(Boolean).join(" ").trim() || info.name;
+    const prenom = (info.prenom || String(full).split(" ")[0] || "").trim();
+    const modele = fillContent(template.contenu, {
+      prenom,
+      nom: full,
+      annee: info.annee || "",
+      session: info.session,
+      code: info.candidat_code,
+      date: longDay(info.debut).toLowerCase(),
+      heure: hour(info.debut),
+      lieu: info.lieu,
+    });
     const snapshot = {
-      ...info,
-      objet: template.objet,
-      corps: template.corps,
+      candidature_id: info.candidature_id,
+      candidat: full,
+      prenom,
+      candidat_code: info.candidat_code,
+      session: info.session,
+      campagne: info.campagne,
+      annee: info.annee,
+      epreuve: info.epreuve,
+      type: info.type,
+      debut: info.debut,
+      fin: info.fin,
+      lieu: info.lieu,
+      objet: modele.mailObjet,
+      corps: modele.introduction,
       modele_version: template.version,
-      // Figés avec la convocation : un texte modifié plus tard ne change pas un document émis.
+      // Figés avec la convocation : un modèle modifié plus tard ne change pas un document émis.
+      modele,
       reference: convocationReference(info.candidat_code, info.debut, numero),
-      accueil_minutes: ACCUEIL_MINUTES,
-      documents: documentsAPresenter,
-      consignes: consignes(info.type),
+      accueil_minutes: modele.accueilMinutes,
+      documents: modele.documents,
+      consignes: modele.consignes,
     };
     const row = (
       await c.query(

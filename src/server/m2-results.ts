@@ -5,14 +5,14 @@ import type { Actor } from "./auth.ts";
 import { transaction } from "./db.ts";
 import { ensure } from "./errors.ts";
 import { currentRole, role, sessionFor, traceM2 } from "./m2-access.ts";
-import { weightedGrade, type ruleSchema } from "./m2-validation.ts";
+import { DEFAULT_RULE, weightedGrade, type ruleSchema } from "./m2-validation.ts";
 
 export async function ruleConfiguration(actor: Actor, id: string) {
   role(actor, "admin_fonctionnel");
   return transaction(async (c) => {
     const s = (
       await c.query(
-        "SELECT s.id,s.libelle,s.etat,c.libelle AS campagne FROM session_concours s JOIN campagne c ON c.id=s.campagne_id WHERE s.id=$1",
+        "SELECT s.id,s.libelle,s.etat,c.libelle AS campagne,c.annee FROM session_concours s JOIN campagne c ON c.id=s.campagne_id WHERE s.id=$1",
         [id],
       )
     ).rows[0];
@@ -21,7 +21,7 @@ export async function ruleConfiguration(actor: Actor, id: string) {
       ...s,
       epreuves: (
         await c.query(
-          "SELECT id,libelle,type FROM epreuve WHERE session_id=$1 ORDER BY libelle,id",
+          "SELECT id,libelle,type FROM epreuve WHERE session_id=$1 ORDER BY CASE type WHEN 'ecrit' THEN 0 ELSE 1 END,libelle,id",
           [id],
         )
       ).rows,
@@ -80,16 +80,15 @@ export async function publishRule(
     );
     const row = (
       await c.query(
-        "INSERT INTO regle_calcul_version(session_id,numero,algorithme_code,nature,reference,parametres,auteur_id) VALUES($1,$2,$3,$4,$5,$6::jsonb,$7) RETURNING *",
+        "INSERT INTO regle_calcul_version(session_id,numero,algorithme_code,nature,reference,parametres,auteur_id) VALUES($1,$2,'moyenne_ponderee_sur20','officielle',$3,$4::jsonb,$5) RETURNING *",
         [
           id,
           numero,
-          input.algorithmeCode,
-          input.nature,
-          input.reference,
+          "Fixée par le responsable pédagogique Executive MBA (" + actor.name + ")",
           JSON.stringify({
             coefficients: input.coefficients,
             decimales: input.decimales,
+            seuil: input.seuil,
           }),
           actor.id,
         ],
@@ -105,8 +104,6 @@ export async function publishRule(
       {
         session_id: id,
         numero,
-        nature: input.nature,
-        reference: input.reference,
         parametres: row.parametres,
       },
     );
@@ -124,12 +121,16 @@ export type ResultRow = {
   candidat_code: string;
   etat: "calcule" | "en_attente";
   note: number | null;
+  /** Note finale au moins égale au seuil d’admission (null : pas de seuil ou note en attente). */
+  admissible: boolean | null;
   motifs: string[];
   epreuves: {
     id: string;
     libelle: string;
     commission_id: string | null;
     commission: string | null;
+    /** Le candidat est inscrit à cette épreuve. */
+    inscrit: boolean;
     presence: string | null;
     note: number | null;
     evaluations: {
@@ -155,7 +156,7 @@ async function compute(
   const session = await sessionFor(c, actor, id);
   const exams = (
     await c.query(
-      "SELECT id,libelle FROM epreuve WHERE session_id=$1 ORDER BY id",
+      "SELECT id,libelle,type FROM epreuve WHERE session_id=$1 ORDER BY (type<>'ecrit'),id",
       [id],
     )
   ).rows;
@@ -178,17 +179,34 @@ async function compute(
       "FILTRE_INVALIDE",
       "Commission étrangère à la session.",
     );
-  const rule =
+  const published =
     (
       await c.query(
         "SELECT * FROM regle_calcul_version WHERE session_id=$1 AND etat='publie'",
         [id],
       )
     ).rows[0] || null;
+  // Sans règle publiée : écrit × 1 et oral × 1, deux décimales (règle par défaut).
+  const coefficient = (examId: string) =>
+    Number(published?.parametres?.coefficients?.[examId] ?? 1);
+  const rule = {
+    id: published?.id ?? null,
+    numero: published?.numero ?? null,
+    defaut: !published,
+    reference: published?.reference ?? "Règle par défaut : écrit × 1, oral × 1",
+    parametres: {
+      coefficients: Object.fromEntries(exams.map((e) => [e.id, coefficient(e.id)])),
+      decimales: Number(published?.parametres?.decimales ?? DEFAULT_RULE.decimales),
+      seuil:
+        published?.parametres?.seuil === undefined || published?.parametres?.seuil === null
+          ? DEFAULT_RULE.seuil
+          : Number(published.parametres.seuil),
+    },
+  };
   const assignments = (
     await c.query(
       `SELECT a.*,ca.code_candidat AS candidat_code,u.name AS candidat,co.id AS commission_id,co.libelle AS commission,p.statut AS presence
- FROM affectation a JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id JOIN creneau cr ON cr.id=a.creneau_id JOIN commission co ON co.id=cr.commission_id LEFT JOIN presence p ON p.affectation_id=a.id WHERE a.session_id=$1 ORDER BY a.candidature_id,a.epreuve_id LIMIT 5001`,
+ FROM affectation a JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id JOIN creneau cr ON cr.id=a.creneau_id LEFT JOIN commission co ON co.id=cr.commission_id LEFT JOIN presence p ON p.affectation_id=a.id WHERE a.session_id=$1 ORDER BY a.candidature_id,a.epreuve_id LIMIT 5001`,
       [id],
     )
   ).rows;
@@ -223,40 +241,24 @@ async function compute(
     )
       continue;
     const motifs: string[] = [];
-    const keys = rule
-      ? Object.keys(rule.parametres.coefficients || {}).sort()
-      : [];
-    const configured =
-      rule &&
-      rule.algorithme_code === "moyenne_ponderee_sur20" &&
-      JSON.stringify(keys) === JSON.stringify(exams.map((e) => e.id));
-    if (!rule)
-      motifs.push(
-        "Règle de calcul non publiée : coefficients, agrégation et arrondi à configurer par l’administration fonctionnelle.",
-      );
-    else if (!configured)
-      motifs.push(
-        "La règle publiée ne couvre pas les épreuves actuelles. Publier une nouvelle version.",
-      );
+    const configured = true;
     const details: ResultRow["epreuves"] = [];
     for (const exam of exams) {
       const a = own.find((a) => a.epreuve_id === exam.id);
       const evs = a
         ? evaluations.filter((ev) => ev.affectation_id === a.id)
         : [];
-      if (!a) motifs.push(exam.libelle + " : affectation manquante.");
+      if (!a) motifs.push(exam.libelle + " : pas encore planifiée.");
       else if (a.presence === "absent")
         motifs.push(
-          exam.libelle + " : absence ; conséquence officielle non configurée.",
+          exam.libelle + " : absent(e) ; aucune note n’est mise automatiquement.",
         );
-      else if (!a.presence)
-        motifs.push(exam.libelle + " : présence non relevée.");
-      if (!evs.length)
-        motifs.push(exam.libelle + " : évaluateur / note attendue manquant.");
+      else if (!evs.length)
+        motifs.push(exam.libelle + " : aucun évaluateur.");
       const grades = evs.map((ev) => {
         if (ev.etat !== "validee")
           motifs.push(
-            exam.libelle + " : évaluation non validée (" + ev.evaluateur + ").",
+            exam.libelle + " : note pas encore validée (" + ev.evaluateur + ").",
           );
         const note =
           configured && ev.etat === "validee"
@@ -282,6 +284,7 @@ async function compute(
         libelle: exam.libelle,
         commission_id: a?.commission_id || null,
         commission: a?.commission || null,
+        inscrit: !!a,
         presence: a?.presence || null,
         note,
         evaluations: grades,
@@ -290,13 +293,10 @@ async function compute(
     let note: number | null = null;
     if (configured && motifs.length === 0) {
       const total = details.reduce(
-        (n, d) => n + d.note! * Number(rule.parametres.coefficients[d.id]),
+        (n, d) => n + d.note! * coefficient(d.id),
         0,
       );
-      const weights = details.reduce(
-        (n, d) => n + Number(rule.parametres.coefficients[d.id]),
-        0,
-      );
+      const weights = details.reduce((n, d) => n + coefficient(d.id), 0);
       note = Number((total / weights).toFixed(rule.parametres.decimales));
     }
     const sources = {
@@ -323,6 +323,10 @@ async function compute(
       candidat_code: own[0].candidat_code,
       etat: note === null ? "en_attente" : "calcule",
       note,
+      admissible:
+        note === null || rule.parametres.seuil === null
+          ? null
+          : note >= rule.parametres.seuil,
       motifs,
       epreuves: details,
       sources,
@@ -352,7 +356,7 @@ export async function results(
             [
               id,
               row.candidature_id,
-              result.regle?.id || null,
+              result.regle.id,
               row.etat,
               JSON.stringify({ note: row.note, epreuves: row.epreuves }),
               JSON.stringify(row.sources),

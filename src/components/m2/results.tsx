@@ -19,26 +19,32 @@ import {
 } from "./common";
 import type { ResultRow } from "@/server/m2-results";
 import { Admissions } from "./admissions";
+/** Règle en vigueur : celle du responsable pédagogique, sinon la règle par défaut (1 et 1). */
 export type Rule = {
-  id: string;
-  numero: number;
-  nature: string;
+  id: string | null;
+  numero: number | null;
+  defaut?: boolean;
   reference: string;
-  etat: string;
-  parametres: { coefficients: Record<string, number>; decimales: number };
+  etat?: string;
+  auteur?: string | null;
+  publie_le?: string | null;
+  parametres: {
+    coefficients: Record<string, number>;
+    decimales: number;
+    seuil?: number | null;
+  };
 };
-function ruleSummary(rule: Rule, exams: { id: string; libelle: string }[]) {
+export function ruleSummary(rule: Rule, exams: { id: string; libelle: string }[]) {
   return (
     exams
-      .map((e) =>
-        rule.parametres.coefficients[e.id] === undefined
-          ? e.libelle + " : pas de poids (règle à refaire)"
-          : e.libelle + " × " + grade(rule.parametres.coefficients[e.id], 3),
-      )
+      .map((e) => e.libelle + " × " + grade(rule.parametres.coefficients[e.id] ?? 1, 3))
       .join(" · ") +
     " · arrondi à " +
     rule.parametres.decimales +
-    " chiffre(s) après la virgule"
+    " chiffre(s) après la virgule" +
+    (rule.parametres.seuil !== null && rule.parametres.seuil !== undefined
+      ? " · seuil d’admission : " + grade(rule.parametres.seuil, 2) + " /20"
+      : " · pas de seuil d’admission")
   );
 }
 
@@ -74,29 +80,21 @@ export function Results({
       <section className="panel">
         <h2 className="with-help">
           Règle de calcul
-          <Help text="La règle indique combien compte chaque épreuve dans la note finale (son « poids ») et comment arrondir." />
+          <Help text="La note finale est la moyenne de l’écrit et de l’oral, chacun avec son poids (1 et 1 par défaut). Le responsable pédagogique Executive MBA peut changer ces poids et fixer un seuil d’admission (menu « Grilles et règles »)." />
         </h2>
-        {r.data && !rule && (
-          <div className="notice">
-            <strong>Il manque la règle de calcul.</strong> Sans elle, la note
-            finale reste « en attente ».{" "}
-            {canConfigure
-              ? "Vous pouvez la créer ci-dessous."
-              : "Elle est préparée par l’administration fonctionnelle (menu « Grilles et règles »)."}
-          </div>
-        )}
         {rule && (
           <p>
-            <Badge tone={rule.nature === "fictive" ? "warn" : "ok"}>
-              {label(labels.regle, rule.nature)}
+            <Badge tone={rule.defaut ? "wait" : "ok"}>
+              {rule.defaut
+                ? "Règle par défaut"
+                : "Règle du responsable pédagogique · version " + rule.numero}
             </Badge>{" "}
-            Version {rule.numero} : {ruleSummary(rule, plan.epreuves)}.
-            <small className="m2-muted">Référence : {rule.reference}</small>
+            {ruleSummary(rule, plan.epreuves)}.
           </p>
         )}
         {canConfigure && r.data && plan.etat !== "cloturee" && (
-          <details className="rule-edit" open={!rule}>
-            <summary>{rule ? "Modifier la règle" : "Créer la règle"}</summary>
+          <details className="rule-edit">
+            <summary>Modifier la règle</summary>
             <RuleForm sessionId={plan.id} onSaved={r.refresh} />
           </details>
         )}
@@ -104,7 +102,7 @@ export function Results({
       <section className="panel">
         <h2 className="with-help">
           Résultats
-          <Help text="La note finale se calcule toute seule quand : les notes sont validées par les évaluateurs, la présence est indiquée et une règle de calcul existe. Sinon, la raison de l’attente est affichée." />
+          <Help text="La note finale se calcule toute seule dès que la note de l’écrit (évaluateur de l’épreuve écrite) et celle de l’oral (président du jury) sont validées. Un candidat marqué absent reste « en attente » : aucun zéro n’est mis automatiquement." />
         </h2>
         <Feedback {...a} />
         <div className="question-grid three">
@@ -152,7 +150,7 @@ export function Results({
         <div className="actions bulk-actions">
           <span className="with-help">
             <strong>Télécharger :</strong>
-            <Help text="Le fichier contient les résultats affichés (avec les filtres choisis). Excel et CSV s’ouvrent dans un tableur ; le PDF s’imprime." />
+            <Help text="Le fichier contient les résultats affichés (avec les filtres choisis). L’Excel a une colonne « Décision » modifiable (Admis / Non admis) : complétez-la puis importez le fichier dans « Décisions et courriers » plus bas. Le PDF s’imprime." />
           </span>
           {[
             ["xlsx", "Excel"],
@@ -215,11 +213,11 @@ export function Results({
                               : grade(x.note, 3) + " /20"}
                             {x && (
                               <small>
-                                {x.presence
-                                  ? label(labels.presence, x.presence)
-                                  : x.commission
-                                    ? "Présence non indiquée"
-                                    : "Non inscrit"}
+                                {!x.inscrit
+                                  ? "Non inscrit"
+                                  : x.presence
+                                    ? label(labels.presence, x.presence)
+                                    : x.commission || ""}
                               </small>
                             )}
                           </td>
@@ -231,6 +229,11 @@ export function Results({
                             ? "—"
                             : grade(row.note, 4) + " /20"}
                         </strong>
+                        {row.admissible !== null && (
+                          <small>
+                            {row.admissible ? "Seuil atteint" : "Sous le seuil"}
+                          </small>
+                        )}
                       </td>
                       <td>
                         <Badge tone={row.etat === "calcule" ? "ok" : "wait"}>
@@ -299,7 +302,11 @@ export function Results({
         )}
       </section>
       {r.data && !exam && !commission && !candidate && (
-        <Admissions plan={plan} rows={r.data.items} />
+        <Admissions
+          plan={plan}
+          rows={r.data.items}
+          seuil={rule?.parametres.seuil ?? null}
+        />
       )}
     </>
   );
@@ -308,13 +315,17 @@ export function Results({
 type Config = {
   id: string;
   libelle: string;
+  annee: string | null;
   etat: string;
   epreuves: { id: string; libelle: string; type: string }[];
-  regles: Rule[];
+  regles: (Rule & { etat: string; publie_le?: string })[];
 };
-const PROVISIONAL = "Règle provisoire, en attente de validation par l’ISCAE";
 
-/** Formulaire de règle de calcul (administration fonctionnelle). */
+/**
+ * Règle de calcul d’une session (responsable pédagogique Executive MBA) :
+ * poids de l’écrit et de l’oral (1 et 1 par défaut), arrondi et seuil
+ * d’admission automatique (facultatif).
+ */
 export function RuleForm({
   sessionId,
   onSaved,
@@ -327,160 +338,149 @@ export function RuleForm({
   );
   const a = useAction();
   const active = config.data?.regles.find((r) => r.etat === "publie");
-  const [nature, setNature] = useState<string>("");
-  const kind = nature || active?.nature || "fictive";
+  const [withSeuil, setWithSeuil] = useState<boolean | null>(null);
   if (!config.data) return <Loading {...config} />;
   const c = config.data;
   const closed = c.etat === "cloturee";
+  const seuilOn =
+    withSeuil ?? (active?.parametres.seuil !== null && active?.parametres.seuil !== undefined);
   return (
     <div className="rule-form">
       <Feedback {...a} />
       <div className="how-it-works">
         <strong>Comment la note finale est calculée ?</strong>
         <ol>
-          <li>Chaque critère est ramené sur 20.</li>
+          <li>Écrit : la note sur 20 saisie par l’évaluateur de l’épreuve écrite.</li>
           <li>
-            On fait la moyenne des critères, en tenant compte de leur poids
-            (fixé dans la grille).
+            Oral : la somme des points de la grille (total sur 20), saisie par
+            le président du jury.
           </li>
-          <li>On fait la moyenne des évaluateurs d’une même épreuve.</li>
           <li>
-            On fait la moyenne des épreuves avec les poids ci-dessous, puis on
-            arrondit.
+            Note finale = moyenne de l’écrit et de l’oral avec les poids
+            ci-dessous (1 et 1 par défaut), puis arrondi.
           </li>
         </ol>
         <p className="small muted">
-          Une absence ou une note non validée laisse le résultat « en attente »
-          : aucun zéro n’est mis automatiquement. Ces règles restent à valider
-          par l’ISCAE.
+          Une absence ou une note non validée laisse le résultat « en attente » :
+          aucun zéro n’est mis automatiquement. Règles proposées, à valider par
+          l’ISCAE.
         </p>
       </div>
-      {c.epreuves.length === 0 ? (
+      {!active && (
         <p className="notice">
-          Cette session n’a pas encore d’épreuve : la coordination doit d’abord
-          les créer (étape 1 du concours).
+          Cette session utilise la règle par défaut : épreuve écrite × 1,
+          entretien oral × 1, deux chiffres après la virgule, sans seuil.
         </p>
-      ) : (
-        <form
-          key={active?.id || "new"}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const d = new FormData(e.currentTarget);
-            void a.run(async () => {
-              await send("sessions-concours/" + c.id + "/regles", "POST", {
-                nature: kind,
-                reference: String(d.get("reference")),
-                confirmation: d.get("confirmation") === "on",
-                algorithmeCode: "moyenne_ponderee_sur20",
-                coefficients: Object.fromEntries(
-                  c.epreuves.map((x) => [x.id, Number(d.get(x.id))]),
-                ),
-                decimales: Number(d.get("decimales")),
-              });
-              await config.refresh();
-              await onSaved?.();
-            }, "Règle publiée. Les résultats utilisent maintenant cette version.");
-          }}
-        >
-          <div className="question-grid">
-            {c.epreuves.map((x) => (
-              <Field
-                key={x.id}
-                label={"Poids de « " + x.libelle + " »"}
-                help="Combien compte cette épreuve dans la note finale. Exemple : écrit 2 et oral 1 → l’écrit compte deux fois plus que l’oral."
-              >
-                <input
-                  type="number"
-                  name={x.id}
-                  required
-                  min="0.001"
-                  max="1000"
-                  step="any"
-                  defaultValue={active?.parametres.coefficients[x.id] ?? 1}
-                />
-              </Field>
-            ))}
-            <Field
-              label="Chiffres après la virgule"
-              help="L’arrondi de la note finale. Avec 2, une note s’affiche par exemple 14,67 / 20."
-            >
-              <select
-                name="decimales"
-                defaultValue={String(active?.parametres.decimales ?? 2)}
-              >
-                {[0, 1, 2, 3, 4].map((n) => (
-                  <option key={n} value={n}>
-                    {n}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          </div>
-          <Group
-            label="Type de règle"
-            help="Provisoire : pour préparer et tester le calcul. Officielle : uniquement si l’ISCAE a validé cette règle par écrit."
-          >
-            <div className="segmented">
-              {[
-                ["fictive", "Provisoire"],
-                ["officielle", "Officielle (validée par l’ISCAE)"],
-              ].map(([value, name]) => (
-                <label key={value}>
-                  <input
-                    type="radio"
-                    name="nature"
-                    checked={kind === value}
-                    onChange={() => setNature(value)}
-                  />
-                  {name}
-                </label>
-              ))}
-            </div>
-          </Group>
-          <Field
-            label="Référence"
-            help="Le document qui justifie cette règle, par exemple « Décision du comité du 12/01/2027 ». Pour une règle provisoire, le texte proposé suffit."
-          >
-            <input
-              key={kind}
-              name="reference"
-              required
-              minLength={5}
-              maxLength={500}
-              placeholder="Ex. Décision du comité pédagogique du 12/01/2027"
-              defaultValue={
-                active?.nature === kind
-                  ? active.reference
-                  : kind === "fictive"
-                    ? PROVISIONAL
-                    : ""
-              }
-            />
-          </Field>
-          <div className="check-row">
-            <label className="m2-check">
-              <input type="checkbox" name="confirmation" required />
-              Je confirme que ces poids et cet arrondi correspondent à la
-              référence indiquée.
-            </label>
-            <Help text="Cette confirmation est demandée parce que la règle détermine les notes finales des candidats." />
-          </div>
-          <div className="form-actions">
-            <button className="primary" disabled={a.busy || closed}>
-              {active ? "Publier la nouvelle version" : "Publier la règle"}
-            </button>
-          </div>
-        </form>
       )}
+      <form
+        key={active?.id || "defaut"}
+        onSubmit={(e) => {
+          e.preventDefault();
+          const d = new FormData(e.currentTarget);
+          void a.run(async () => {
+            await send("sessions-concours/" + c.id + "/regles", "POST", {
+              coefficients: Object.fromEntries(
+                c.epreuves.map((x) => [x.id, Number(d.get(x.id))]),
+              ),
+              decimales: Number(d.get("decimales")),
+              seuil: seuilOn ? Number(d.get("seuil")) : null,
+            });
+            await config.refresh();
+            await onSaved?.();
+          }, "Règle enregistrée : les résultats de la session l’utilisent maintenant.");
+        }}
+      >
+        <div className="question-grid">
+          {c.epreuves.map((x) => (
+            <Field
+              key={x.id}
+              label={"Poids de « " + x.libelle + " »"}
+              help="Combien compte cette épreuve dans la note finale. 1 et 1 : l’écrit et l’oral comptent autant. 2 et 1 : l’écrit compte deux fois plus."
+            >
+              <input
+                type="number"
+                name={x.id}
+                required
+                min="0.001"
+                max="1000"
+                step="any"
+                defaultValue={active?.parametres.coefficients[x.id] ?? 1}
+              />
+            </Field>
+          ))}
+          <Field
+            label="Chiffres après la virgule"
+            help="L’arrondi de la note finale. Avec 2, une note s’affiche par exemple 14,67 / 20."
+          >
+            <select
+              name="decimales"
+              defaultValue={String(active?.parametres.decimales ?? 2)}
+            >
+              {[0, 1, 2, 3, 4].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <Group
+          label="Seuil d’admission automatique"
+          help="Facultatif. Les candidats dont la note finale atteint ce seuil sont proposés « Admis » : la Coordination Concours les coche d’un clic et confirme l’envoi des lettres. Sans seuil, elle choisit elle-même."
+        >
+          <div className="segmented">
+            <label>
+              <input
+                type="radio"
+                name="avecSeuil"
+                checked={!seuilOn}
+                onChange={() => setWithSeuil(false)}
+              />
+              Pas de seuil
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="avecSeuil"
+                checked={seuilOn}
+                onChange={() => setWithSeuil(true)}
+              />
+              Admission à partir d’une note
+            </label>
+          </div>
+          {seuilOn && (
+            <Field
+              label="Note minimale (sur 20)"
+              help="Exemple : 12 → tout candidat avec une note finale de 12/20 ou plus est proposé à l’admission."
+            >
+              <input
+                type="number"
+                name="seuil"
+                required
+                min="0"
+                max="20"
+                step="0.01"
+                defaultValue={active?.parametres.seuil ?? 12}
+              />
+            </Field>
+          )}
+        </Group>
+        <div className="form-actions">
+          <button className="primary" disabled={a.busy || closed}>
+            Enregistrer la règle
+          </button>
+        </div>
+      </form>
       {c.regles.length > 0 && (
         <details className="history">
           <summary>Versions précédentes ({c.regles.length})</summary>
           <ul>
             {c.regles.map((r) => (
               <li key={r.id}>
-                Version {r.numero} · {label(labels.regle, r.nature)} ·{" "}
+                Version {r.numero} ·{" "}
                 {r.etat === "publie" ? "en vigueur" : "remplacée"} ·{" "}
-                {ruleSummary(r, c.epreuves)} · {r.reference}
+                {ruleSummary(r, c.epreuves)}
+                {r.publie_le ? " · " + dateTime(r.publie_le) : ""}
               </li>
             ))}
           </ul>
