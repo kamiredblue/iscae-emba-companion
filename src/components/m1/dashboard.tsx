@@ -78,7 +78,8 @@ export function Dashboard() {
         method: "POST",
         body: JSON.stringify({ campagneId: campaignId }),
       });
-      router.push(`/candidatures/${d.id}`);
+      // Nouveau dossier : on commence avec l’assistant (CV, puis questions une par une).
+      router.push(`/candidatures/${d.id}/assistant`);
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -162,8 +163,9 @@ export function Dashboard() {
                 <ol className="mini-steps lead-steps">
                   <li>Cliquez sur « Commencer mon dossier » ci-dessous.</li>
                   <li>
-                    Remplissez les rubriques et joignez vos pièces (PDF ou
-                    photo). Vous pouvez enregistrer et revenir plus tard.
+                    L’assistant lit votre CV et vous pose les questions qui
+                    manquent. Joignez vos pièces (PDF ou photo). Tout est
+                    enregistré : vous pouvez revenir plus tard.
                   </li>
                   <li>Relisez le récapitulatif et confirmez le dépôt.</li>
                 </ol>
@@ -184,20 +186,27 @@ export function Dashboard() {
                         <p>{candidateStatus[row.statut]}</p>
                       </div>
                       <div className="actions">
-                        <Link
-                          className="primary"
-                          href={`/candidatures/${row.id}`}
-                        >
-                          {row.statut === "brouillon"
-                            ? "Continuer mon dossier →"
-                            : "Ouvrir mon dossier →"}
-                        </Link>
-                        {row.statut === "brouillon" && (
+                        {row.statut === "brouillon" ? (
+                          <>
+                            <Link
+                              className="primary"
+                              href={`/candidatures/${row.id}/assistant`}
+                            >
+                              Continuer mon dossier →
+                            </Link>
+                            <Link
+                              className="secondary"
+                              href={`/candidatures/${row.id}`}
+                            >
+                              Remplir le formulaire
+                            </Link>
+                          </>
+                        ) : (
                           <Link
-                            className="secondary"
-                            href={`/candidatures/${row.id}/assistant`}
+                            className="primary"
+                            href={`/candidatures/${row.id}`}
                           >
-                            Remplir avec l’assistant
+                            Ouvrir mon dossier →
                           </Link>
                         )}
                       </div>

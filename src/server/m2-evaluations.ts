@@ -3,24 +3,43 @@ import type { PoolClient } from "pg";
 import type { Actor } from "./auth.ts";
 import { query, transaction } from "./db.ts";
 import { ensure } from "./errors.ts";
-import {
-  role,
-  currentRole,
-  sameRevision,
-  traceM2,
-  assignmentFor,
-} from "./m2-access.ts";
+import { sameRevision, traceM2, assignmentFor } from "./m2-access.ts";
 import { validateNotes, type notesSchema } from "./m2-validation.ts";
 
+const GRADERS = ["evaluateur", "correcteur_ecrit"];
+/** Jury Oral (président) ou évaluateur de l’épreuve écrite. */
+function grader(actor: Actor) {
+  ensure(
+    actor.roles.some((r) => GRADERS.includes(r)),
+    403,
+    "ROLE_REQUIS",
+    "Accès réservé aux jurys de l’oral et à l’évaluateur de l’épreuve écrite.",
+  );
+}
+async function currentGrader(c: PoolClient, actor: Actor) {
+  grader(actor);
+  ensure(
+    (
+      await c.query(
+        "SELECT 1 FROM compte c JOIN compte_role r ON r.compte_id=c.id WHERE c.id=$1 AND c.actif AND r.role=ANY($2::text[])",
+        [actor.id, GRADERS],
+      )
+    ).rows[0],
+    403,
+    "ROLE_REQUIS",
+    "Votre habilitation n’est plus active.",
+  );
+}
 export async function listEvaluations(actor: Actor, q = "", etat = "") {
-  role(actor, "evaluateur");
+  grader(actor);
   return query(
     `SELECT ev.id,ev.etat,ev.revision,ev.validee_le,a.candidature_id,ca.code_candidat AS candidat_code,u.name AS candidat,
- s.id AS session_id,s.libelle AS session,e.libelle AS epreuve,e.type,cr.debut,cr.fin,cr.lieu,co.libelle AS commission,
- g.code AS grille_code,g.numero AS grille_numero
+ s.id AS session_id,s.libelle AS session,e.libelle AS epreuve,e.type,COALESCE(a.passage_debut,cr.debut) AS debut,COALESCE(a.passage_fin,cr.fin) AS fin,cr.lieu,co.libelle AS commission,
+ g.code AS grille_code,g.numero AS grille_numero,
+ (SELECT sum(n.valeur) FROM note_critere n WHERE n.evaluation_id=ev.id) AS points
  FROM evaluation ev JOIN affectation a ON a.id=ev.affectation_id JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id
- JOIN epreuve e ON e.id=a.epreuve_id JOIN session_concours s ON s.id=a.session_id JOIN creneau cr ON cr.id=a.creneau_id JOIN commission co ON co.id=cr.commission_id JOIN grille_version g ON g.id=ev.grille_version_id
- WHERE ev.evaluateur_id=$1 AND ev.actif AND (u.name ILIKE '%'||$2||'%' OR ca.code_candidat ILIKE '%'||$2||'%' OR s.libelle ILIKE '%'||$2||'%') AND ($3='' OR ev.etat=$3) ORDER BY cr.debut,u.name LIMIT 1000`,
+ JOIN epreuve e ON e.id=a.epreuve_id JOIN session_concours s ON s.id=a.session_id JOIN creneau cr ON cr.id=a.creneau_id LEFT JOIN commission co ON co.id=cr.commission_id JOIN grille_version g ON g.id=ev.grille_version_id
+ WHERE ev.evaluateur_id=$1 AND ev.actif AND (u.name ILIKE '%'||$2||'%' OR ca.code_candidat ILIKE '%'||$2||'%' OR s.libelle ILIKE '%'||$2||'%' OR co.libelle ILIKE '%'||$2||'%') AND ($3='' OR ev.etat=$3) ORDER BY COALESCE(a.passage_debut,cr.debut),u.name LIMIT 1000`,
     [actor.id, q, etat],
   );
 }
@@ -46,7 +65,7 @@ async function ownEvaluation(
   id: string,
   write = false,
 ) {
-  await currentRole(c, actor, "evaluateur");
+  await currentGrader(c, actor);
   // The session lock serializes closure and assignment changes with note writes.
   const preliminary = (
     await c.query(
@@ -94,8 +113,8 @@ export async function readEvaluation(actor: Actor, id: string) {
     const ev = await ownEvaluation(c, actor, id);
     const info = (
       await c.query(
-        `SELECT a.candidature_id,ca.code_candidat AS candidat_code,u.name AS candidat,s.libelle AS session,e.libelle AS epreuve,e.type,cr.debut,cr.fin,cr.lieu,co.libelle AS commission,g.code AS grille_code,g.numero AS grille_numero,g.libelle AS grille
-  FROM affectation a JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id JOIN session_concours s ON s.id=a.session_id JOIN epreuve e ON e.id=a.epreuve_id JOIN creneau cr ON cr.id=a.creneau_id JOIN commission co ON co.id=cr.commission_id JOIN grille_version g ON g.id=$2 WHERE a.id=$1`,
+        `SELECT a.candidature_id,ca.code_candidat AS candidat_code,u.name AS candidat,s.libelle AS session,e.libelle AS epreuve,e.type,COALESCE(a.passage_debut,cr.debut) AS debut,COALESCE(a.passage_fin,cr.fin) AS fin,cr.lieu,co.libelle AS commission,g.code AS grille_code,g.numero AS grille_numero,g.libelle AS grille
+  FROM affectation a JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id JOIN "user" u ON u.id=ca.compte_id JOIN session_concours s ON s.id=a.session_id JOIN epreuve e ON e.id=a.epreuve_id JOIN creneau cr ON cr.id=a.creneau_id LEFT JOIN commission co ON co.id=cr.commission_id JOIN grille_version g ON g.id=$2 WHERE a.id=$1`,
         [ev.affectation_id, ev.grille_version_id],
       )
     ).rows[0];

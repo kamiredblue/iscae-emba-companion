@@ -27,18 +27,27 @@ export type Criterion = {
   coefficient: number | string;
   commentaire_requis: boolean;
 };
+/** Une session = une année universitaire (campagne de candidature + concours). */
 export type Session = Named & {
   campagne_id: string;
   campagne: string;
+  annee: string | null;
+  ouverte: boolean;
+  candidats?: number;
+  recevables?: number;
   debute_le: string;
   finit_le: string;
   etat: string;
   revision: number;
 };
+export type Account = { id: string; name: string; email: string };
 export type Options = {
-  campagnes: (Named & { code: string })[];
-  evaluateurs: { id: string; name: string; email: string }[];
-  grilles: Grid[];
+  campagnes: (Named & { code: string; annee: string | null })[];
+  /** Comptes « Jury Oral ». */
+  evaluateurs: Account[];
+  /** Comptes « Évaluateur épreuve écrite ». */
+  correcteurs: Account[];
+  grilles: { id: string; code: string; numero: number; libelle: string }[];
 };
 export type Exam = Named & {
   type: string;
@@ -46,18 +55,26 @@ export type Exam = Named & {
   grille_version_id: string | null;
   grille_code: string | null;
   grille_numero: number | null;
+  grille_libelle: string | null;
   grille_etat: string | null;
 };
+/** Jury de l’oral : une équipe avec un président (qui saisit les notes). */
 export type Commission = Named & {
   revision: number;
+  president_id: string | null;
+  president: string | null;
   membres: { id: string; name: string }[];
+  candidats: number;
 };
 export type Slot = {
   id: string;
   epreuve_id: string;
-  commission_id: string;
+  commission_id: string | null;
+  correcteur_id: string | null;
+  correcteur: string | null;
   epreuve: string;
-  commission: string;
+  type: string;
+  commission: string | null;
   lieu: string;
   debut: string;
   fin: string;
@@ -72,11 +89,13 @@ export type Assignment = {
   candidat: string;
   candidat_code: string;
   epreuve: string;
+  type: string;
+  /** Heure de passage (oral) ou horaire de l’épreuve (écrit). */
   debut: string;
   fin: string;
   lieu: string;
-  commission_id: string;
-  commission: string;
+  commission_id: string | null;
+  commission: string | null;
   presence: string | null;
   evaluations: {
     id: string;
@@ -98,18 +117,23 @@ export type Assignment = {
     date_action: string;
   }[];
 };
+export type Candidate = {
+  id: string;
+  code: string;
+  name: string;
+  email: string;
+  /** Réponses utiles : prenom, nom, sexe, naissance, degree, school, experience, position, company, secteur. */
+  profil: Record<string, unknown> | null;
+  /** Jury de l’oral choisi par la répartition. */
+  commission_id: string | null;
+  preselection: { etat: string; erreur: string | null; date: string | null } | null;
+};
 export type Plan = Session & {
   epreuves: Exam[];
   commissions: Commission[];
   creneaux: Slot[];
   affectations: Assignment[];
-  candidats: {
-    id: string;
-    code: string;
-    name: string;
-    /** Réponses utiles au regroupement : experience, degree, school, position, company. */
-    profil: Record<string, unknown> | null;
-  }[];
+  candidats: Candidate[];
 };
 
 /** Libellés simples pour les états techniques enregistrés en base. */
@@ -136,10 +160,6 @@ export const labels = {
     echec: "Échec de l’envoi",
     adresse_fictive: "Adresse d’essai : pas d’envoi",
     simule: "E-mail simulé (démo)",
-  } as Record<string, string>,
-  regle: {
-    fictive: "Provisoire (non validée par l’ISCAE)",
-    officielle: "Officielle (validée par l’ISCAE)",
   } as Record<string, string>,
 };
 export const label = (map: Record<string, string>, value?: string | null) =>

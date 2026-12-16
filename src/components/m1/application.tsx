@@ -1,15 +1,31 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { statusLabels, type Application } from "@/lib/m1-types";
+import {
+  statusLabels,
+  type Application,
+  type Category,
+  type Piece,
+} from "@/lib/m1-types";
 import { api } from "./api";
 import { QuestionField } from "./questions";
 import { Recap } from "./recap";
-import { alertsOf } from "@/lib/dossier";
+import { alertsOf, isEmptyAnswer } from "@/lib/dossier";
 import { Avatar } from "./avatar";
 import { AssistantPanel } from "./assistant-panel";
 import { PieceUpload } from "./piece-upload";
+import { EitherField } from "./either-field";
 import { Field, Help } from "../m2/common";
+import { FRAIS_DOSSIER, RIB_ISCAE } from "@/lib/frais";
+
+const RECAP = "Récapitulatif";
+/** « Récapitulatif » → « recapitulatif » : onglet dans l’adresse (#recapitulatif). */
+const slug = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-");
 
 /** Ce que contient chaque pièce, en mots simples. */
 const pieceHelp: Record<string, string> = {
@@ -18,10 +34,13 @@ const pieceHelp: Record<string, string> = {
   cin: "Une copie recto verso de votre carte d’identité.",
   identite:
     "Une copie lisible de la pièce indiquée dans le dossier : CIN recto verso, page d’identité du passeport ou carte de séjour.",
-  travail: "Une attestation de votre employeur actuel.",
+  travail:
+    "Vos attestations de travail : celle de votre employeur actuel et, si vous le souhaitez, celles de vos employeurs précédents. Ajoutez autant de fichiers que nécessaire.",
   photo: "Une photo d’identité récente.",
-  synthese: "Un court texte qui résume votre expérience professionnelle.",
-  motivation: "Votre lettre de motivation.",
+  motivation:
+    "Votre lettre de motivation en PDF. Obligatoire si vous n’écrivez pas votre motivation dans la rubrique « Projet » : l’un des deux suffit.",
+  paiement:
+    "Le reçu de virement ou de versement des frais de dossier de 1 000 DH (non remboursables). Le RIB de l’ISCAE est dans l’encadré « Frais de dossier » ci-dessus.",
   recommandations:
     "Vos lettres de recommandation, réunies dans un seul fichier PDF.",
   equivalence: "Uniquement si votre diplôme vient de l’étranger.",
@@ -40,6 +59,8 @@ export function ApplicationWorkspace({
   const [data, setData] = useState<Application | null>(null);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [tab, setTab] = useState("Identité");
+  // Onglet ouvert depuis le récapitulatif : un bouton permet d’y revenir.
+  const [fromRecap, setFromRecap] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -59,6 +80,29 @@ export function ApplicationWorkspace({
     setDraft(d.answers);
     setConfirmed(false);
   }, [id]);
+  /** Relit le dossier sans toucher aux réponses en cours de saisie (après une pièce). */
+  const refresh = useCallback(async () => {
+    const d = await api<Application>(`candidatures/${id}`);
+    setData(d);
+    setConfirmed(false);
+  }, [id]);
+  // L’onglet suit l’historique du navigateur : « Retour » ramène à l’onglet précédent
+  // (par exemple au récapitulatif), pas à la page d’avant.
+  const tabNames = data
+    ? [...new Set(data.questions.map((q) => q.rubrique)), "Pièces", RECAP]
+    : null;
+  const tabKey = tabNames?.join("|") ?? "";
+  useEffect(() => {
+    if (!tabKey) return;
+    const names = tabKey.split("|");
+    const sync = () => {
+      const wanted = window.location.hash.slice(1);
+      setTab(names.find((n) => slug(n) === wanted) ?? names[0]);
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, [tabKey]);
   useEffect(() => {
     const abort = new AbortController();
     setData(null);
@@ -173,10 +217,44 @@ export function ApplicationWorkspace({
       setBusy(false);
     }
   }
+  /** Change d’onglet en ajoutant une étape à l’historique du navigateur. */
+  const goTab = (next: string) => {
+    setFromRecap((was) => (next === RECAP ? false : tab === RECAP ? true : was));
+    setTab(next);
+    const hash = "#" + slug(next);
+    if (window.location.hash !== hash)
+      window.history.pushState(window.history.state, "", hash);
+  };
   const showRecap = () => {
-    setTab("Récapitulatif");
+    goTab(RECAP);
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
+  const piecesOf = (c: Category) =>
+    data.pieces.filter((p) => p.categorie_version_id === c.id);
+  /** Envoie une pièce sans effacer les réponses en cours de saisie. */
+  async function uploadPiece(c: Category, file: File) {
+    const form = new FormData();
+    form.set("revision", String(dossier.revision));
+    form.set("categorieId", c.id);
+    form.set("fichier", file);
+    await api(`candidatures/${id}/pieces`, { method: "POST", body: form });
+    setError("");
+    await refresh();
+    setNotice("Pièce « " + c.libelle + " » enregistrée.");
+  }
+  async function withdrawPiece(p: Piece) {
+    await api(`pieces/${p.id}/retrait`, {
+      method: "POST",
+      body: JSON.stringify({ revision: dossier.revision }),
+    });
+    setError("");
+    await refresh();
+    setNotice("Fichier « " + p.nom_original + " » retiré du dossier.");
+  }
+  // Pièce qui peut remplacer une réponse (lettre de motivation au lieu du texte).
+  const eitherCodes = new Set(
+    data.questions.flatMap((q) => (q.options?.ouPiece ? [q.options.ouPiece] : [])),
+  );
   const alerts = alertsOf(data.questions, data.answers);
   return (
     <>
@@ -210,7 +288,18 @@ export function ApplicationWorkspace({
             </p>
           </div>
         </div>
-        <span className="badge">{statusLabels[data.statut]}</span>
+        <div className="title-actions">
+          <span className="badge">{statusLabels[data.statut]}</span>
+          {coordination && (
+            <a
+              className="primary"
+              href={`/api/v1/documents/candidatures/${id}/zip`}
+              title="Fiche candidat, pièces justificatives, convocations et courriers dans une seule archive ZIP"
+            >
+              Télécharger tous les documents (ZIP)
+            </a>
+          )}
+        </div>
       </div>
       {error && (
         <div className="error" role="alert">
@@ -273,34 +362,12 @@ export function ApplicationWorkspace({
           <div className="fill-ways-head">
             <span className="fill-ways-badge">2 façons de remplir</span>
             <p>
-              <strong>Choisissez la façon qui vous convient.</strong> Les deux
+              <strong>Le plus simple : l’assistant.</strong> Les deux
               remplissent le même dossier : passez de l’une à l’autre quand vous
               voulez, rien n’est perdu.
             </p>
           </div>
           <div className="fill-ways-options">
-            <Link
-              href={base}
-              className="fill-way"
-              aria-current={mode === "form" ? "page" : undefined}
-            >
-              <span className="fill-way-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="4" y="3" width="16" height="18" rx="2.5" />
-                  <path d="M8 8h8M8 12h8M8 16h5" />
-                </svg>
-              </span>
-              <span className="fill-way-text">
-                <strong>Le formulaire</strong>
-                <small>Rubrique par rubrique, à votre rythme.</small>
-              </span>
-              <em className={mode === "form" ? "here" : "go"}>
-                {mode === "form" ? "Vous êtes ici" : "Ouvrir"}
-              </em>
-            </Link>
-            <span className="fill-ways-or" aria-hidden="true">
-              ou
-            </span>
             <Link
               href={base + "/assistant"}
               className="fill-way"
@@ -320,11 +387,36 @@ export function ApplicationWorkspace({
                 </svg>
               </span>
               <span className="fill-way-text">
-                <strong>La conversation avec l’assistant</strong>
-                <small>Il vous pose les questions une par une.</small>
+                <strong>
+                  La conversation avec l’assistant{" "}
+                  <span className="fill-way-tag">Recommandé</span>
+                </strong>
+                <small>Il lit votre CV et vous pose les questions qui manquent.</small>
               </span>
               <em className={mode === "assistant" ? "here" : "go"}>
                 {mode === "assistant" ? "Vous êtes ici" : "Essayer"}
+              </em>
+            </Link>
+            <span className="fill-ways-or" aria-hidden="true">
+              ou
+            </span>
+            <Link
+              href={base}
+              className="fill-way"
+              aria-current={mode === "form" ? "page" : undefined}
+            >
+              <span className="fill-way-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <rect x="4" y="3" width="16" height="18" rx="2.5" />
+                  <path d="M8 8h8M8 12h8M8 16h5" />
+                </svg>
+              </span>
+              <span className="fill-way-text">
+                <strong>Le formulaire</strong>
+                <small>Rubrique par rubrique, à votre rythme.</small>
+              </span>
+              <em className={mode === "form" ? "here" : "go"}>
+                {mode === "form" ? "Vous êtes ici" : "Ouvrir"}
               </em>
             </Link>
           </div>
@@ -356,12 +448,10 @@ export function ApplicationWorkspace({
           >
             Remplir avec l’assistant
           </Link>
-          <button onClick={() => setTab("Récapitulatif")}>
-            Vérifier et déposer
-          </button>
+          <button onClick={showRecap}>Vérifier et déposer</button>
         </nav>
       )}
-      {mode === "assistant" && !["Récapitulatif", "Pièces"].includes(tab) ? (
+      {mode === "assistant" && ![RECAP, "Pièces"].includes(tab) ? (
         <AssistantPanel
           application={dossier}
           onSaved={load}
@@ -371,12 +461,17 @@ export function ApplicationWorkspace({
         <>
           {mode === "assistant" ? (
             <div className="back-to-chat">
+              {tab !== RECAP && (
+                <button type="button" className="primary small-button" onClick={showRecap}>
+                  ← Retour au récapitulatif
+                </button>
+              )}
               <button
                 type="button"
                 className="secondary small-button"
-                onClick={() => setTab("Identité")}
+                onClick={() => goTab(sections[0])}
               >
-                ← Revenir à la conversation
+                {tab === RECAP ? "← Revenir à la conversation" : "Revenir à la conversation"}
               </button>
             </div>
           ) : (
@@ -385,12 +480,19 @@ export function ApplicationWorkspace({
                 <button
                   key={s}
                   aria-current={s === tab ? "step" : undefined}
-                  onClick={() => setTab(s)}
+                  onClick={() => goTab(s)}
                 >
                   {s}
                 </button>
               ))}
             </nav>
+          )}
+          {mode === "form" && fromRecap && tab !== RECAP && (
+            <div className="back-to-chat">
+              <button type="button" className="primary small-button" onClick={showRecap}>
+                ← Retour au récapitulatif
+              </button>
+            </div>
           )}
           <section className="panel">
             <div className="section-title">
@@ -401,16 +503,55 @@ export function ApplicationWorkspace({
             </div>
             {tab === "Pièces" ? (
               <div className="card-list">
+                {!coordination &&
+                  data.categories.some((c) => c.code === "paiement") && (
+                    <aside className="fee-box" aria-label="Frais de dossier">
+                      <div>
+                        <h3 className="with-help">
+                          Frais de dossier : {FRAIS_DOSSIER}
+                          <Help text="Les frais de dossier sont dus pour chaque candidature et ne sont pas remboursables, quelle que soit la décision. Faites le virement ou le versement sur le compte de l’ISCAE ci-dessous, puis joignez le reçu dans « Justificatif de paiement »." />
+                        </h3>
+                        <p className="small muted">
+                          Non remboursables. Payez par virement ou versement
+                          bancaire, puis joignez le reçu ci-dessous : sans
+                          justificatif de paiement, le dossier ne peut pas être
+                          déposé.
+                        </p>
+                        <dl className="rib">
+                          <dt>RIB</dt>
+                          <dd className="rib-number">{RIB_ISCAE.numero}</dd>
+                          <dt>Titulaire</dt>
+                          <dd>{RIB_ISCAE.titulaire}</dd>
+                          <dt>Banque</dt>
+                          <dd>
+                            {RIB_ISCAE.banque} · {RIB_ISCAE.agence}
+                          </dd>
+                        </dl>
+                      </div>
+                      <a
+                        className="secondary"
+                        href={RIB_ISCAE.attestation}
+                        target="_blank"
+                        rel="noopener"
+                      >
+                        Télécharger le RIB (PDF)
+                      </a>
+                    </aside>
+                  )}
                 {data.categories.map((c) => {
-                  const p = data.pieces.find(
-                    (p) => p.categorie_version_id === c.id,
-                  );
+                  const files = piecesOf(c);
+                  // Lettre de motivation : obligatoire seulement sans motivation écrite.
+                  const either = eitherCodes.has(c.code)
+                    ? data.questions.find((q) => q.options?.ouPiece === c.code)
+                    : undefined;
+                  const writtenInstead =
+                    !!either && !isEmptyAnswer(data.answers[either.code]);
                   return (
                     <article className="piece-card" key={c.id}>
                       <div>
                         <h3 className="with-help">
-                          {c.libelle}
-                          {c.obligatoire ? " *" : ""}
+                          {c.libelle.replace(/\s*\(PDF, si vous ne l’écrivez pas\)/, "")}
+                          {c.obligatoire ? " *" : either && !writtenInstead ? " *" : ""}
                           <Help
                             text={
                               (pieceHelp[c.code]
@@ -418,46 +559,51 @@ export function ApplicationWorkspace({
                                 : "") +
                               "Format PDF, PNG ou JPEG, " +
                               Math.round(c.max_octets / 1048576) +
-                              " Mo maximum. Un nouveau fichier remplace le précédent."
+                              (c.multiple
+                                ? " Mo maximum par fichier. Vous pouvez joindre plusieurs fichiers."
+                                : " Mo maximum. Un nouveau fichier remplace le précédent.")
                             }
                           />
                         </h3>
-                        {pieceHelp[c.code] && (
-                          <p className="small muted">{pieceHelp[c.code]}</p>
+                        {either ? (
+                          <p className="small muted">
+                            {writtenInstead
+                              ? "Pas nécessaire : votre motivation est écrite dans la rubrique « " +
+                                either.rubrique +
+                                " »."
+                              : "Obligatoire si vous n’écrivez pas votre motivation dans la rubrique « " +
+                                either.rubrique +
+                                " » : l’un des deux suffit."}
+                          </p>
+                        ) : (
+                          pieceHelp[c.code] && (
+                            <p className="small muted">{pieceHelp[c.code]}</p>
+                          )
                         )}
-                        {p?.commentaire && (
-                          <p className="pu-comment">{p.commentaire}</p>
-                        )}
+                        {files
+                          .filter((p) => p.commentaire)
+                          .map((p) => (
+                            <p className="pu-comment" key={p.id}>
+                              {files.length > 1 ? p.nom_original + " : " : ""}
+                              {p.commentaire}
+                            </p>
+                          ))}
                       </div>
                       <PieceUpload
                         category={c}
-                        piece={p}
+                        pieces={files}
                         writable={writable}
-                        blocked={
-                          dirty
-                            ? "Enregistrez d’abord vos réponses (bouton « Enregistrer le brouillon ») pour joindre un fichier."
-                            : busy
-                              ? "Patientez un instant…"
-                              : undefined
-                        }
-                        onUpload={async (file) => {
-                          const form = new FormData();
-                          form.set("revision", String(dossier.revision));
-                          form.set("categorieId", c.id);
-                          form.set("fichier", file);
-                          await api(`candidatures/${id}/pieces`, {
-                            method: "POST",
-                            body: form,
-                          });
-                          setError("");
-                          await load();
-                          setNotice("Pièce « " + c.libelle + " » enregistrée.");
-                        }}
+                        blocked={busy ? "Patientez un instant…" : undefined}
+                        onUpload={(file) => uploadPiece(c, file)}
+                        onWithdraw={withdrawPiece}
                       />
                       {coordination &&
-                        p &&
-                        data.statut === "en_verification" && (
-                          <div className="actions">
+                        data.statut === "en_verification" &&
+                        files.map((p) => (
+                          <div className="actions" key={p.id}>
+                            {files.length > 1 && (
+                              <span className="small muted">{p.nom_original}</span>
+                            )}
                             <button
                               className="secondary"
                               disabled={busy}
@@ -498,7 +644,7 @@ export function ApplicationWorkspace({
                             </button>
                             <Help text="« Pièce correcte » : le document est lisible et conforme. « Pièce à remplacer » : le candidat verra qu’il doit envoyer un nouveau fichier." />
                           </div>
-                        )}
+                        ))}
                     </article>
                   );
                 })}
@@ -517,7 +663,9 @@ export function ApplicationWorkspace({
                   editable={writable}
                   busy={busy}
                   onSaveSection={saveSection}
-                  onPieces={() => setTab("Pièces")}
+                  onPieces={() => goTab("Pièces")}
+                  onUpload={uploadPiece}
+                  onWithdraw={withdrawPiece}
                 />
                 {writable && (
                   <div className="submit-block">
@@ -581,18 +729,38 @@ export function ApplicationWorkspace({
                 <div className="question-grid">
                   {data.questions
                     .filter((q) => q.rubrique === tab)
-                    .map((q) => (
-                      <QuestionField
-                        key={q.id}
-                        question={q}
-                        value={draft[q.code]}
-                        answers={draft}
-                        disabled={!writable || busy}
-                        onChange={(v) =>
-                          setDraft((current) => ({ ...current, [q.code]: v }))
-                        }
-                      />
-                    ))}
+                    .map((q) => {
+                      const set = (v: unknown) =>
+                        setDraft((current) => ({ ...current, [q.code]: v }));
+                      const category = q.options?.ouPiece
+                        ? data.categories.find((c) => c.code === q.options.ouPiece)
+                        : undefined;
+                      // Motivation écrite OU lettre jointe : le candidat choisit.
+                      return q.options?.ouPiece ? (
+                        <EitherField
+                          key={q.id}
+                          question={q}
+                          value={draft[q.code]}
+                          answers={draft}
+                          category={category}
+                          pieces={category ? piecesOf(category) : []}
+                          writable={writable}
+                          disabled={!writable || busy}
+                          onChange={set}
+                          onUpload={(file) => uploadPiece(category!, file)}
+                          onWithdraw={withdrawPiece}
+                        />
+                      ) : (
+                        <QuestionField
+                          key={q.id}
+                          question={q}
+                          value={draft[q.code]}
+                          answers={draft}
+                          disabled={!writable || busy}
+                          onChange={set}
+                        />
+                      );
+                    })}
                 </div>
                 {writable && (
                   <div className="save-bar">
@@ -646,7 +814,7 @@ export function ApplicationWorkspace({
               <div className="question-grid">
                 <Field
                   label="Décision"
-                  help="Prendre en charge : vous commencez la vérification. Accepter : le dossier est recevable et pourra être inscrit au concours. Refuser : le dossier n’est pas recevable. Complément : le candidat doit ajouter ou corriger quelque chose."
+                  help="Prendre en charge : vous commencez la vérification. Accepter : le dossier est recevable, le candidat est présélectionné ; vous lui enverrez la lettre de présélection depuis « Concours » (étape 1). Refuser : le dossier n’est pas recevable. Complément : le candidat doit ajouter ou corriger quelque chose."
                 >
                   <select
                     value={selectedStatus}
@@ -714,7 +882,7 @@ export function ApplicationWorkspace({
               {data.statut === "incomplet"
                 ? "En attente du complément du candidat."
                 : data.statut === "recevable"
-                  ? "Dossier accepté : il peut maintenant être inscrit au concours (menu « Concours », étape 3)."
+                  ? "Dossier accepté : il peut maintenant être inscrit au concours (menu « Concours », étape 1 : lettre de présélection)."
                   : "Décision enregistrée. La réouverture d’un dossier après décision reste à définir avec l’ISCAE."}
             </p>
           )}

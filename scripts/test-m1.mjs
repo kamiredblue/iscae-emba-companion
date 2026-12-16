@@ -131,7 +131,7 @@ try {
   const me = await api(a, "me");
   assert.ok(me.roles.includes("candidat"));
   const campaigns = await api(a, "campagnes/ouvertes");
-  const campaign = campaigns.items.find((c) => c.code === "ESSAI-M1");
+  const campaign = campaigns.items.find((c) => ["2026-2027", "ESSAI-M1"].includes(c.code));
   assert.ok(campaign, "Exécuter npm run db:seed.");
   const created = await api(a, "candidatures", {
     method: "POST",
@@ -199,7 +199,11 @@ try {
   });
   assert.match(partial.answer, /partielle/);
   session = await api(a, path + "/assistant", { method: "PUT", body: {} });
-  assert.equal(session.proposals.length, 1);
+  // Le sexe, déduit du prénom, s’ajoute aux propositions : seul le diplôme est attendu ici.
+  assert.deepEqual(
+    session.proposals.filter((p) => !["sexe", "secteur"].includes(p.code)).map((p) => p.code),
+    ["degree"],
+  );
   const ambiguous = await api(a, "assistant/" + session.id + "/messages", {
     method: "POST",
     body: {
@@ -218,7 +222,13 @@ try {
     },
   });
   session = await api(a, path + "/assistant", { method: "PUT", body: {} });
-  assert.equal(session.proposals.length, 3);
+  assert.deepEqual(
+    session.proposals
+      .filter((p) => !["sexe", "secteur"].includes(p.code))
+      .map((p) => p.code)
+      .sort(),
+    ["degree", "school", "year"],
+  );
   assert.equal((await api(a, path)).answers.degree, undefined);
   const confirmations = session.proposals.map((p) => ({
     id: p.id,
@@ -434,6 +444,8 @@ try {
       revision: d.revision,
       answers: {
         nom: "El Amrani",
+        sexe: "Femme",
+        secteur: "Banque, finance, assurance",
         experience: 8,
         type_piece_identite: "CIN",
         numero_piece_identite: identityNumber,
@@ -605,7 +617,8 @@ try {
   ).rows[0].instantane;
   assert.equal(snapshot.answers.prenom, "Salma recette");
   assert.equal(snapshot.answers.degree, "Master en finance confirmé");
-  assert.equal(snapshot.pieces.length, 2);
+  // Une pièce par catégorie obligatoire (CV, diplôme, justificatif de paiement).
+  assert.equal(snapshot.pieces.length, d.categories.filter((c) => c.obligatoire).length);
   log(
     "Pièces privées persistantes, contenu contrôlé, dépôt complet et confirmé, rejeux sans doublon, instantané figé.",
   );

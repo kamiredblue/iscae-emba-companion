@@ -1,9 +1,10 @@
 "use client";
 import { useState, type ReactNode } from "react";
-import type { Application, GroupField, Question } from "@/lib/m1-types";
+import type { Application, Category, GroupField, Piece, Question } from "@/lib/m1-types";
 import {
   alertFor,
   alertsOf,
+  alternativesMissing,
   isEmptyAnswer,
   labelFor,
   missingRequired,
@@ -11,7 +12,8 @@ import {
 } from "@/lib/dossier";
 import { problemsOf } from "@/lib/controles";
 import { QuestionField } from "./questions";
-import { fileSize } from "./piece-upload";
+import { fileSize, PieceButton } from "./piece-upload";
+import { EitherField, eitherTitle } from "./either-field";
 
 const ICONS: Record<string, ReactNode> = {
   Identité: (
@@ -110,10 +112,21 @@ function GroupItem({ fields, item }: { fields: GroupField[]; item: Record<string
 function Value({
   q,
   value,
+  letters = [],
 }: {
   q: Question;
   value: unknown;
+  /** Réponse « texte OU pièce » : fichiers joints à la place du texte. */
+  letters?: Piece[];
 }) {
+  if (q.options?.ouPiece && isEmptyAnswer(value))
+    return letters.length ? (
+      <strong>Lettre jointe : {letters[letters.length - 1].nom_original}</strong>
+    ) : (
+      <span className="recap-missing">
+        À compléter : écrivez-la ou joignez votre lettre
+      </span>
+    );
   if (q.type === "groupe") {
     const list = items(value).filter((i) => Object.values(i).some(filled));
     if (!list.length) return <span className="recap-empty">Aucune</span>;
@@ -161,6 +174,8 @@ export function Recap({
   busy,
   onSaveSection,
   onPieces,
+  onUpload,
+  onWithdraw,
 }: {
   data: Application;
   draft: Record<string, unknown>;
@@ -170,22 +185,33 @@ export function Recap({
   /** Enregistre les réponses de ces questions ; renvoie vrai si c’est fait. */
   onSaveSection: (codes: string[]) => Promise<boolean>;
   onPieces: () => void;
+  /** Joint un fichier directement depuis le récapitulatif. */
+  onUpload: (category: Category, file: File) => Promise<void>;
+  onWithdraw: (piece: Piece) => Promise<void>;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const answers = data.answers;
   const sections = sectionsOf(data.questions);
   const missingQuestions = data.questions.filter((q) => missingRequired(q, answers[q.code]));
   const requiredPieces = data.categories.filter((c) => c.obligatoire);
-  const pieceOf = (id: string) => data.pieces.find((p) => p.categorie_version_id === id);
-  const missingPieces = requiredPieces.filter((c) => !pieceOf(c.id));
-  const total = data.questions.filter((q) => q.obligatoire).length + requiredPieces.length;
-  const done = total - missingQuestions.length - missingPieces.length;
+  const piecesOf = (id: string) => data.pieces.filter((p) => p.categorie_version_id === id);
+  const missingPieces = requiredPieces.filter((c) => !piecesOf(c.id).length);
+  const categoryByCode = (code?: string) => data.categories.find((c) => c.code === code);
+  // Pièce qui remplace une réponse écrite (lettre de motivation) → question concernée.
+  const eitherOf = (c: Category) => data.questions.find((q) => q.options?.ouPiece === c.code);
+  // « Texte OU pièce » (motivation écrite ou lettre en PDF) : un seul des deux suffit.
+  const either = alternativesMissing(data.questions, answers, data.categories, data.pieces);
+  const eitherTotal = data.questions.filter((q) => q.options?.ouPiece).length;
+  const total =
+    data.questions.filter((q) => q.obligatoire).length + requiredPieces.length + eitherTotal;
+  const done = total - missingQuestions.length - missingPieces.length - either.length;
   const pct = total ? Math.round((100 * done) / total) : 100;
   const alerts = alertsOf(data.questions, answers);
   // Réponses enregistrées que le dépôt refuserait (format, dates, cohérence).
   const problems = editable ? problemsOf(data.questions, answers) : [];
   const problemOf = (code: string) => problems.find((p) => p.code === code);
-  const remaining = missingQuestions.length + missingPieces.length + problems.length;
+  const remaining =
+    missingQuestions.length + missingPieces.length + either.length + problems.length;
 
   const cancel = (questions: Question[]) => {
     setDraft((current) => {
@@ -230,6 +256,11 @@ export function Recap({
               {missingPieces.map((c) => (
                 <li key={c.id}>Pièce : {c.libelle}</li>
               ))}
+              {either.map((e) => (
+                <li key={"o-" + e.code}>
+                  {e.libelle} : écrivez-la dans le formulaire ou joignez la pièce « {e.piece} »
+                </li>
+              ))}
               {problems.map((p) => (
                 <li key={"p-" + p.code}>
                   À corriger · {p.libelle} : {p.message}
@@ -249,7 +280,10 @@ export function Recap({
 
       {sections.map(({ rubrique, title, questions }) => {
         const missing = questions.filter(
-          (q) => missingRequired(q, answers[q.code]) || problemOf(q.code),
+          (q) =>
+            missingRequired(q, answers[q.code]) ||
+            problemOf(q.code) ||
+            either.some((e) => e.code === q.code),
         ).length;
         const open = editing === rubrique;
         return (
@@ -288,16 +322,34 @@ export function Recap({
                 noValidate
               >
                 <div className="question-grid">
-                  {questions.map((q) => (
-                    <QuestionField
-                      key={q.id}
-                      question={q}
-                      value={draft[q.code]}
-                      answers={draft}
-                      disabled={busy}
-                      onChange={(v) => setDraft((current) => ({ ...current, [q.code]: v }))}
-                    />
-                  ))}
+                  {questions.map((q) => {
+                    const set = (v: unknown) => setDraft((current) => ({ ...current, [q.code]: v }));
+                    const category = categoryByCode(q.options?.ouPiece);
+                    return q.options?.ouPiece ? (
+                      <EitherField
+                        key={q.id}
+                        question={q}
+                        value={draft[q.code]}
+                        answers={draft}
+                        category={category}
+                        pieces={category ? piecesOf(category.id) : []}
+                        writable={editable}
+                        disabled={busy}
+                        onChange={set}
+                        onUpload={(file) => onUpload(category!, file)}
+                        onWithdraw={onWithdraw}
+                      />
+                    ) : (
+                      <QuestionField
+                        key={q.id}
+                        question={q}
+                        value={draft[q.code]}
+                        answers={draft}
+                        disabled={busy}
+                        onChange={set}
+                      />
+                    );
+                  })}
                 </div>
                 <div className="form-actions">
                   <button className="primary" disabled={busy}>
@@ -318,11 +370,18 @@ export function Recap({
                 {questions.map((q) => {
                   const wide = q.type === "groupe" || isLong(q) || q.type === "booleen";
                   const alert = alertFor(q, answers[q.code]);
+                  const letter = categoryByCode(q.options?.ouPiece);
                   return (
                     <div key={q.id} className={wide ? "wide" : undefined}>
-                      <dt>{labelFor(q, answers)}</dt>
+                      <dt>
+                        {q.options?.ouPiece ? eitherTitle(q) + " (écrite ou jointe)" : labelFor(q, answers)}
+                      </dt>
                       <dd>
-                        <Value q={q} value={answers[q.code]} />
+                        <Value
+                          q={q}
+                          value={answers[q.code]}
+                          letters={letter ? piecesOf(letter.id) : []}
+                        />
                         {alert && <span className="recap-flag">En dessous du minimum demandé</span>}
                         {problemOf(q.code) && (
                           <span className="recap-flag">À corriger : {problemOf(q.code)!.message}</span>
@@ -347,31 +406,79 @@ export function Recap({
           {editable && (
             <button type="button" className="recap-edit" disabled={busy} onClick={onPieces}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 5v14M5 12h14" />
+                <path d="M4 7h16M4 12h16M4 17h10" />
               </svg>
-              Ajouter ou remplacer
+              Voir le détail
             </button>
           )}
         </header>
+        {editable && (
+          <p className="recap-pieces-hint">
+            Joignez ou remplacez un fichier directement ici, avec le bouton à
+            droite de chaque pièce.
+          </p>
+        )}
         <ul className="recap-pieces">
           {[...data.categories]
             .sort((a, b) => Number(b.obligatoire) - Number(a.obligatoire))
             .map((c) => {
-              const p = pieceOf(c.id);
+              const files = piecesOf(c.id);
+              const q = eitherOf(c);
+              // Lettre de motivation : obligatoire seulement sans motivation écrite.
+              const written = !!q && !isEmptyAnswer(answers[q.code]);
+              const required = c.obligatoire || (!!q && !written);
               return (
-                <li key={c.id} className={p ? "ok" : c.obligatoire ? "todo" : "optional"}>
+                <li
+                  key={c.id}
+                  className={files.length ? "ok" : required ? "todo" : "optional"}
+                >
                   <span className="recap-dot" aria-hidden="true" />
                   <span className="recap-piece-name">
-                    <strong>{c.libelle}</strong>
-                    {c.obligatoire ? " (obligatoire)" : ""}
+                    <strong>{c.libelle.replace(/\s*\(PDF, si vous ne l’écrivez pas\)/, "")}</strong>
+                    {c.obligatoire
+                      ? " (obligatoire)"
+                      : q
+                        ? written
+                          ? " (facultative : motivation écrite)"
+                          : " (obligatoire si la motivation n’est pas écrite)"
+                        : ""}
                   </span>
                   <span className="recap-piece-state">
-                    {p
-                      ? `${p.nom_original} · ${fileSize(Number(p.octets))}`
-                      : c.obligatoire
-                        ? "À joindre"
-                        : "Facultative, non jointe"}
+                    {files.length ? (
+                      <span className="recap-files">
+                        {files.map((p) => (
+                          <span key={p.id}>
+                            {p.nom_original} · {fileSize(Number(p.octets))}
+                            {editable && c.multiple && (
+                              <button
+                                type="button"
+                                className="text-button"
+                                disabled={busy}
+                                onClick={() => {
+                                  if (window.confirm(`Retirer « ${p.nom_original} » du dossier ?`))
+                                    void onWithdraw(p);
+                                }}
+                              >
+                                Retirer
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </span>
+                    ) : required ? (
+                      "À joindre"
+                    ) : (
+                      "Facultative, non jointe"
+                    )}
                   </span>
+                  {editable && (
+                    <PieceButton
+                      category={c}
+                      hasFile={files.length > 0}
+                      disabled={busy}
+                      onUpload={(file) => onUpload(c, file)}
+                    />
+                  )}
                 </li>
               );
             })}

@@ -1,10 +1,11 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { useActor } from "./shell";
 import { statusLabels } from "@/lib/m1-types";
-import { Field } from "../m2/common";
+import { Field, Help } from "../m2/common";
 import { Avatar } from "./avatar";
 type Row = {
   id: string;
@@ -14,10 +15,27 @@ type Row = {
   candidate_photo: string | null;
   statut: string;
   campagne: string;
+  annee: string | null;
   depose_le: string;
 };
-export function CoordinationList() {
+type Year = {
+  id: string;
+  annee: string | null;
+  libelle: string;
+  ouverte: boolean;
+  candidats: number;
+};
+
+/**
+ * Candidatures de la Coordination Concours : une session (année universitaire)
+ * à la fois, avec export Excel (liste + statistiques) et téléchargement de
+ * tous les documents en ZIP.
+ */
+export function CoordinationList({ initialSession }: { initialSession?: string }) {
   const actor = useActor();
+  const router = useRouter();
+  const [years, setYears] = useState<Year[] | null>(null);
+  const [session, setSession] = useState(initialSession || "");
   const [rows, setRows] = useState<Row[]>([]);
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
@@ -26,11 +44,23 @@ export function CoordinationList() {
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const allowed = actor.roles.includes("coordination");
   useEffect(() => {
+    if (!allowed) return;
+    api<{ items: Year[] }>("documents")
+      .then((r) => setYears(r.items))
+      .catch((e) => setError(e.message));
+  }, [allowed]);
+  const current = years?.find((y) => y.id === session)?.id || years?.[0]?.id || "";
+  useEffect(() => {
+    if (!current) {
+      if (years) setLoading(false);
+      return;
+    }
     const abort = new AbortController();
     setLoading(true);
     setError("");
-    const params = new URLSearchParams({ limit: "30" });
+    const params = new URLSearchParams({ limit: "50", campagneId: current });
     if (filter.status) params.set("statut", filter.status);
     if (filter.search) params.set("q", filter.search);
     if (cursor) params.set("cursor", cursor);
@@ -48,26 +78,76 @@ export function CoordinationList() {
         if (!abort.signal.aborted) setLoading(false);
       });
     return () => abort.abort();
-  }, [filter, cursor]);
-  if (!actor.roles.includes("coordination"))
+  }, [filter, cursor, current, years]);
+  if (!allowed)
     return (
       <p className="error">
-        Cet espace est réservé à la coordination habilitée.
+        Cet espace est réservé à la Coordination Concours habilitée.
       </p>
     );
+  const year = years?.find((y) => y.id === current);
+  const exportParams = new URLSearchParams({ campagneId: current });
+  if (filter.status) exportParams.set("statut", filter.status);
+  if (filter.search) exportParams.set("q", filter.search);
+  const zipParams = new URLSearchParams();
+  if (filter.status) zipParams.set("statut", filter.status);
+  const choose = (id: string) => {
+    setSession(id);
+    setCursor(null);
+    router.replace("/coordination?session=" + id, { scroll: false });
+  };
   return (
     <>
-      <p className="eyebrow">COORDINATION · M1</p>
+      <p className="eyebrow">COORDINATION CONCOURS</p>
       <div className="page-title">
         <div>
           <h1>Candidatures</h1>
           <p className="muted">
-            Les dossiers déposés par les candidats. Ouvrez un dossier pour le
+            Les dossiers déposés pour une session. Ouvrez un dossier pour le
             vérifier puis enregistrer votre décision.
           </p>
         </div>
       </div>
       <section className="panel">
+        {years && years.length > 0 && (
+          <div className="session-picker">
+            <Field
+              label="Session"
+              help="L’année universitaire pour laquelle les candidats ont postulé. Seuls les dossiers de cette session sont affichés."
+            >
+              <select value={current} onChange={(e) => choose(e.target.value)}>
+                {years.map((y) => (
+                  <option key={y.id} value={y.id}>
+                    {y.libelle} · {y.candidats} dossier(s) déposé(s) ·{" "}
+                    {y.ouverte ? "ouverte" : "fermée"}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <div className="actions">
+              <a
+                className="secondary"
+                href={"/api/v1/candidatures/export?" + exportParams}
+              >
+                Exporter en Excel
+              </a>
+              <Help text="Un fichier Excel avec la liste des candidats affichés (filtres compris) et une feuille « Statistiques » : statuts, femmes et hommes, âges, expérience, diplômes, secteurs, établissements." />
+              <a
+                className="secondary"
+                href={`/api/v1/documents/sessions/${current}/zip?${zipParams}`}
+              >
+                Tous les documents (ZIP)
+              </a>
+              <Help text="Une archive ZIP avec un dossier par candidat : fiche récapitulative, pièces justificatives, convocations et courriers. Le téléchargement peut prendre un moment." />
+            </div>
+          </div>
+        )}
+        {years && !years.length && (
+          <p className="notice">
+            Aucune session ne vous est attribuée. Créez une session dans
+            « Concours » ou demandez l’accès à l’administrateur.
+          </p>
+        )}
         <form
           className="filter-bar"
           onSubmit={(e) => {
@@ -90,7 +170,7 @@ export function CoordinationList() {
           </Field>
           <Field
             label="Statut"
-            help="Déposé : à prendre en charge. En vérification : vous l’examinez. Complément demandé : en attente du candidat. Recevable / Non recevable : décision prise."
+            help="Déposé : à prendre en charge. En vérification : vous l’examinez. Complément demandé : en attente du candidat. Recevable (présélectionné) / Non recevable : décision prise."
           >
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">Tous les statuts</option>
@@ -118,12 +198,11 @@ export function CoordinationList() {
           <div className="table-scroll">
             <table>
               <caption className="visually-hidden">
-                Candidatures soumises
+                Candidatures déposées · {year?.libelle}
               </caption>
               <thead>
                 <tr>
                   <th>Candidat</th>
-                  <th>Campagne</th>
                   <th>Statut</th>
                   <th>Dépôt</th>
                   <th>Action</th>
@@ -145,20 +224,22 @@ export function CoordinationList() {
                         />
                         <span>
                           <strong>{r.candidate_name}</strong>
-                          <small>{r.code_candidat}</small>
+                          <small>
+                            {r.code_candidat} · {r.candidate_email}
+                          </small>
                         </span>
                       </span>
                     </td>
-                    <td>{r.campagne}</td>
                     <td>
                       <span className="badge">{statusLabels[r.statut]}</span>
                     </td>
-                    <td>{new Date(r.depose_le).toLocaleDateString("fr-FR")}</td>
                     <td>
-                      <Link
-                        className="secondary"
-                        href={`/coordination/${r.id}`}
-                      >
+                      {r.depose_le
+                        ? new Date(r.depose_le).toLocaleDateString("fr-FR")
+                        : "—"}
+                    </td>
+                    <td>
+                      <Link className="secondary" href={`/coordination/${r.id}`}>
                         Ouvrir
                       </Link>
                     </td>
@@ -168,7 +249,7 @@ export function CoordinationList() {
             </table>
             {!rows.length && (
               <p className="muted empty-state">
-                Aucune candidature dans ce périmètre et ces filtres.
+                Aucune candidature pour cette session et ces filtres.
               </p>
             )}
           </div>

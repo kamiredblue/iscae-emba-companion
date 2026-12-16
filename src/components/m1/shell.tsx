@@ -40,6 +40,7 @@ export function PortalShell({
   const admin = actor.roles.includes("admin_technique");
   const functional = actor.roles.includes("admin_fonctionnel");
   const evaluator = actor.roles.includes("evaluateur");
+  const writtenGrader = actor.roles.includes("correcteur_ecrit");
   const candidate = actor.roles.includes("candidat");
   const links: [string, string][] = [
     ...(admin
@@ -50,6 +51,8 @@ export function PortalShell({
           ["/espace", "Accueil"],
           ["/coordination", "Candidatures"],
           ["/concours", "Concours"],
+          ["/documents", "Documents"],
+          ["/modeles", "Modèles de courriers"],
         ] as [string, string][])
       : candidate
         ? [["/espace", "Mon espace"] as [string, string]]
@@ -57,8 +60,13 @@ export function PortalShell({
     ...(functional
       ? [["/configuration", "Grilles et règles"] as [string, string]]
       : []),
-    ...(evaluator
-      ? [["/evaluations", "Mes évaluations"] as [string, string]]
+    ...(evaluator || writtenGrader
+      ? [
+          [
+            "/evaluations",
+            evaluator && !writtenGrader ? "Notes de mon jury" : "Mes notes à saisir",
+          ] as [string, string],
+        ]
       : []),
     ...(candidate ? [["/aide", "Poser une question"] as [string, string]] : []),
     ["/profil", "Mon profil"],
@@ -84,14 +92,16 @@ export function PortalShell({
               {actor.name}
               <small>
                 {admin
-                  ? "Administration"
+                  ? "Administrateur"
                   : coordination
-                    ? "Coordination EMBA"
+                    ? "Coordination Concours"
                     : functional
-                      ? "Administration fonctionnelle"
+                      ? "Responsable pédagogique Executive MBA"
                       : evaluator
-                        ? "Évaluateur"
-                        : "Espace candidat"}
+                        ? "Jury Oral"
+                        : writtenGrader
+                          ? "Évaluateur épreuve écrite"
+                          : "Espace candidat"}
               </small>
             </span>
             <button
@@ -111,12 +121,14 @@ export function PortalShell({
               {admin
                 ? "ADMINISTRATION"
                 : coordination
-                  ? "CANDIDATURES ET CONCOURS"
+                  ? "COORDINATION CONCOURS"
                   : functional
-                    ? "CONFIGURATION DU CONCOURS"
+                    ? "RESPONSABLE PÉDAGOGIQUE"
                     : evaluator
-                      ? "MES ÉVALUATIONS"
-                      : "MA CANDIDATURE"}
+                      ? "JURY ORAL"
+                      : writtenGrader
+                        ? "ÉPREUVE ÉCRITE"
+                        : "MA CANDIDATURE"}
             </p>
             <nav aria-label="Navigation principale">
               {links.map(([href, label]) => (

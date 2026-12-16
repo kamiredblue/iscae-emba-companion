@@ -19,21 +19,27 @@ import {
   modelAnswer,
   modelCv,
   modelExtract,
+  modelGroup,
   modelIsLocal,
+  modelSecteur,
+  modelSexe,
   ModelUnavailable,
   preloadModel,
   questionLanguage,
   relevantPassages,
   type Passage,
 } from "./assistant-model.ts";
-import { cvAnswers, minimizeCv, ruleCv, type CvProfile } from "../lib/cv.ts";
+import { cvAnswers, mergeCv, minimizeCv, ruleCv, type CvProfile } from "../lib/cv.ts";
 import { isEmptyAnswer } from "../lib/dossier.ts";
 import { cvText } from "./pdf-text.ts";
 import {
   answerHint,
+  AUTOMATIQUES,
   directAnswer,
   naturalQuestion,
 } from "../lib/conversation.ts";
+import { guessSecteur, guessSexe } from "../lib/deduction.ts";
+import { groupItems, itemKey, type GroupItem } from "../lib/groupes.ts";
 import type { Question } from "../lib/m1-types.ts";
 
 /** Relance quand rien n’a été compris : la question reformulée et son aide. */
@@ -129,9 +135,11 @@ async function updatePending(
 ) {
   const questions = await definitions(client, version);
   const answers = await answersFor(client, id);
+  // Sexe et secteur ne sont pas demandés : ils sont déduits (voir addInferred).
   const next = questions.find(
     (q) =>
       q.obligatoire &&
+      !AUTOMATIQUES.includes(q.code) &&
       (answers[q.code] === undefined ||
         answers[q.code] === null ||
         answers[q.code] === "" ||
@@ -252,8 +260,9 @@ export async function assistantConsent(
 
 /**
  * « Commencer par mon CV » : le fichier est joint au dossier par le service M1
- * (mêmes contrôles que le formulaire), puis son texte est lu pour proposer des
- * réponses. Rien n’est écrit dans les réponses sans la confirmation du candidat.
+ * (mêmes contrôles que le formulaire), puis son texte est lu pour préparer des
+ * réponses. La page les enregistre aussitôt par la route de confirmation (révision,
+ * transaction, rejeu), sans remplacer une réponse déjà saisie.
  * Le texte du CV n’est transmis qu’à un modèle installé sur le serveur, sans
  * e-mail ni lien, et n’est ni conservé ni journalisé.
  */
@@ -293,7 +302,7 @@ export async function analyseCv(
     const piece = (
       await client.query(
         `SELECT p.mime,p.contenu,p.nom_original FROM piece p JOIN categorie_piece_version c ON c.id=p.categorie_version_id
-        WHERE p.candidature_id=$1 AND c.code='cv' AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id)`,
+        WHERE p.candidature_id=$1 AND c.code='cv' AND NOT EXISTS(SELECT 1 FROM piece n WHERE n.remplace_id=p.id) AND p.retire_le IS NULL`,
         [row.id],
       )
     ).rows[0];
@@ -318,7 +327,8 @@ export async function analyseCv(
   // Le texte n’est confié qu’à un modèle installé sur le serveur.
   if (assistantProvider(demo) === "ollama" && modelIsLocal())
     try {
-      profile = await modelCv(minimizeCv(text));
+      // Les champs simples oubliés par le modèle sont repris de la lecture par règles.
+      profile = mergeCv(await modelCv(minimizeCv(text)), ruleCv(text));
     } catch (e) {
       if (!(e instanceof ModelUnavailable)) throw e;
     }
@@ -339,7 +349,7 @@ export async function analyseCv(
       // Hors format ou hors bornes : non proposée.
     }
   const count = Object.keys(values).length;
-  if (count)
+  if (count) {
     await transaction(async (client) => {
       const row = await authorized(client, actor, owned.id, true);
       await writable(client, actor, row, current);
@@ -352,13 +362,106 @@ export async function analyseCv(
         values,
       );
     });
+    await addInferred(actor, sessionId, current, demo);
+  }
   return {
     ...base,
     count,
     answer: count
-      ? `J’ai lu votre CV et préparé **${count} réponse${count > 1 ? "s" : ""}**. Vérifiez-les ci-dessous, corrigez si besoin, puis enregistrez : rien n’est écrit dans votre dossier sans votre accord.`
+      ? `J’ai lu votre CV et trouvé **${count} réponse${count > 1 ? "s" : ""}** pour votre dossier.`
       : "Votre CV est bien joint au dossier, mais je n’y ai pas trouvé d’information assez sûre pour préremplir vos réponses. Continuons avec quelques questions.",
   };
+}
+
+/**
+ * Sexe et secteur d’activité ne sont pas demandés dans la conversation (règle
+ * proposée, à valider par l’ISCAE) : ils sont déduits du prénom, puis du poste et de
+ * l’employeur, d’abord par des listes et des mots-clés, puis par le modèle local en
+ * mode IA. Seuls le prénom, ou le poste et l’employeur, lui sont transmis. La valeur
+ * déduite est ajoutée aux réponses à enregistrer : le candidat la voit dans le reçu
+ * et peut la corriger au récapitulatif. Sans résultat sûr, la rubrique reste vide.
+ */
+async function addInferred(
+  actor: Actor,
+  sessionId: string,
+  revision: number,
+  demo: boolean,
+) {
+  const ctx = await transaction(async (client) => {
+    const session = (
+      await client.query(
+        "SELECT candidature_id FROM session_assistee WHERE id=$1",
+        [sessionId],
+      )
+    ).rows[0];
+    if (!session) return null;
+    const row = await authorized(client, actor, session.candidature_id);
+    if (row.revision !== revision) return null;
+    const proposed = (
+      await client.query(
+        `SELECT q.code,p.valeur FROM proposition_assistee p JOIN question_version q ON q.id=p.question_id
+        WHERE p.session_id=$1 AND p.etat='a_confirmer' AND p.revision_base=$2 AND p.expire_le>now()`,
+        [sessionId, revision],
+      )
+    ).rows;
+    return {
+      row,
+      questions: await definitions(client, row.formulaire_version_id),
+      known: {
+        ...(await answersFor(client, row.id)),
+        ...Object.fromEntries(proposed.map((p) => [p.code, p.valeur])),
+      } as Record<string, unknown>,
+    };
+  });
+  if (!ctx) return;
+  const text = (code: string) =>
+    typeof ctx.known[code] === "string" ? (ctx.known[code] as string).trim() : "";
+  const choices = (code: string) => {
+    const q = ctx.questions.find((q) => q.code === code);
+    return q?.type === "choix" && isEmptyAnswer(ctx.known[code])
+      ? (q.options.choix ?? [])
+      : null;
+  };
+  const model = assistantProvider(demo) === "ollama";
+  const values: Record<string, unknown> = {};
+  try {
+    const sexes = choices("sexe");
+    if (sexes && text("prenom")) {
+      const guess = guessSexe(text("prenom"), text("position"));
+      const v = guess ?? (model ? await modelSexe(text("prenom"), sexes) : null);
+      if (v && sexes.includes(v)) values.sexe = v;
+    }
+    const secteurs = choices("secteur");
+    if (secteurs && text("company")) {
+      const guess = guessSecteur(text("company"), text("position"), secteurs);
+      const v =
+        guess ??
+        (model ? await modelSecteur(text("position"), text("company"), secteurs) : null);
+      if (v && secteurs.includes(v)) values.secteur = v;
+    }
+  } catch (e) {
+    // Modèle indisponible : la rubrique reste à compléter au récapitulatif.
+    if (!(e instanceof ModelUnavailable)) throw e;
+  }
+  if (!Object.keys(values).length) return;
+  await transaction(async (client) => {
+    const row = await authorized(client, actor, ctx.row.id, true);
+    try {
+      // Même contrôle que les autres écritures : dossier modifiable, révision à jour.
+      await writable(client, actor, row, revision);
+    } catch (e) {
+      if (e instanceof AppError) return;
+      throw e;
+    }
+    await storeProposals(
+      client,
+      sessionId,
+      row.formulaire_version_id,
+      ctx.questions,
+      revision,
+      values,
+    );
+  });
 }
 export async function assistantMessage(
   actor: Actor,
@@ -377,20 +480,18 @@ export async function assistantMessage(
   await rateLimit("assistant:" + actor.id, 30);
   await consentedSession(actor, sessionId);
   const simulation = assistantProvider(demo) !== "ollama";
-  if (asked) {
-    const direct = await directMessage(
-      actor,
-      sessionId,
-      revision,
-      message,
-      asked,
-      simulation,
-    );
-    if (direct) return direct;
-  }
-  return simulation
-    ? simulatedMessage(actor, sessionId, revision, message, asked)
-    : modelMessage(actor, sessionId, revision, message, asked);
+  const direct = asked
+    ? await directMessage(actor, sessionId, revision, message, asked, simulation)
+    : null;
+  const reply =
+    direct ??
+    (simulation
+      ? await simulatedMessage(actor, sessionId, revision, message, asked)
+      : await modelMessage(actor, sessionId, revision, message, asked));
+  // Sexe et secteur déduits dès que le prénom, le poste ou l’employeur sont connus.
+  if (!("unavailable" in reply && reply.unavailable))
+    await addInferred(actor, sessionId, revision, demo);
+  return reply;
 }
 type Questions = Awaited<ReturnType<typeof definitions>>;
 /** La question affichée par la page doit appartenir à la version du formulaire du dossier. */
@@ -406,9 +507,10 @@ function askedQuestion(questions: Questions, code?: string) {
   return q;
 }
 /**
- * Réponse courte à la question posée (« oui », « 8 ans », « 14/03/1988 », « Alaoui ») :
- * lue sans modèle, validée par les règles M1, puis proposée au candidat comme les
- * autres valeurs. Renvoie null si le message doit être analysé autrement.
+ * Réponse courte à la question posée (« oui », « 8 ans », « 14/03/1988 », « Alaoui »,
+ * « non » à une liste) : lue sans modèle, validée par les règles M1, puis préparée
+ * pour l’enregistrement comme les autres valeurs. Renvoie null si le message doit
+ * être analysé autrement.
  */
 async function directMessage(
   actor: Actor,
@@ -430,7 +532,7 @@ async function directMessage(
     await writable(client, actor, row, revision);
     const questions = await definitions(client, row.formulaire_version_id);
     const q = askedQuestion(questions, code)!;
-    if (q.type === "groupe" || asksQuestion(message)) return null;
+    if (asksQuestion(message)) return null;
     const direct = directAnswer(q, message);
     if (!direct) return null;
     if (q.type === "booleen" && direct.value === false && q.obligatoire)
@@ -445,12 +547,16 @@ async function directMessage(
         question: q.libelle,
       };
     let values: Record<string, unknown>;
+    const stored = await answersFor(client, row.id);
+    // « Non » à une liste déjà commencée : les éléments enregistrés sont gardés.
+    if (q.type === "groupe" && Array.isArray(stored[q.code]))
+      direct.value = stored[q.code];
     try {
       values = validatedAnswers(
         questions,
         { [q.code]: direct.value },
         false,
-        await answersFor(client, row.id),
+        stored,
       );
     } catch (e) {
       // Le message de la règle M1 explique quoi corriger (« la date doit être… »).
@@ -486,15 +592,76 @@ async function directMessage(
       "UPDATE session_assistee SET question_courante=$1,modifie_le=now() WHERE id=$2",
       [q.id, sessionId],
     );
-    return {
-      answer:
-        "C’est bien ça ? Vérifiez ci-dessous, puis enregistrez — ou répondez simplement « oui ».",
-      sources: [],
-      simulation,
-      question: q.libelle,
-    };
+    // La page enregistre la réponse et enchaîne : pas de message à afficher.
+    return { answer: "", sources: [], simulation, question: q.libelle };
   });
 }
+/**
+ * Liste d’une rubrique répétable : éléments déjà enregistrés, puis les nouveaux,
+ * sans doublon ni rappel du diplôme ou du poste principal. Chaque élément passe
+ * seul les contrôles M1 (un élément invalide est écarté, les autres sont gardés).
+ */
+function groupValue(
+  questions: Questions,
+  q: Question,
+  items: GroupItem[],
+  stored: Record<string, unknown>,
+) {
+  const fields = q.options.champs ?? [];
+  const existing = Array.isArray(stored[q.code])
+    ? (stored[q.code] as Record<string, unknown>[])
+    : [];
+  const main: Record<string, string[]> = {
+    autres_etudes: ["degree", "school"],
+    autres_experiences: ["position", "company"],
+  };
+  const seen = new Set(existing.map((item) => itemKey(fields, item)));
+  if (main[q.code])
+    seen.add(
+      itemKey(
+        fields,
+        Object.fromEntries(
+          fields
+            .filter((f) => f.type !== "nombre")
+            .map((f, i) => [f.code, stored[main[q.code][i]] ?? ""]),
+        ),
+      ),
+    );
+  const added: GroupItem[] = [];
+  for (const item of items) {
+    const key = itemKey(fields, item);
+    if (!key || seen.has(key)) continue;
+    try {
+      validatedAnswers(questions, { [q.code]: [item] }, false, stored);
+    } catch {
+      continue;
+    }
+    seen.add(key);
+    added.push(item);
+  }
+  if (!added.length) return null;
+  // Éléments à compléter au récapitulatif (établissement, employeur ou année manquants).
+  const incomplete = added
+    .filter((item) =>
+      fields.some((f) => f.obligatoire && (item[f.code] === null || item[f.code] === undefined || item[f.code] === "")),
+    )
+    .map((item) => String(item[fields[0]?.code] ?? ""));
+  return {
+    value: [...existing, ...added].slice(0, q.options.maxElements ?? 30),
+    incomplete,
+  };
+}
+const incompleteNote = (q: Question, list: string[]) =>
+  list.length
+    ? "Il manque une information (" +
+      (q.options.champs ?? [])
+        .filter((f) => f.obligatoire)
+        .map((f) => f.libelle.toLowerCase())
+        .join(", ") +
+      ") pour : " +
+      list.map((s) => "« " + s + " »").join(", ") +
+      ". Vous pourrez la compléter depuis le récapitulatif."
+    : "";
 /** Insère les propositions à confirmer, fusionnées avec celles de la même révision. */
 async function storeProposals(
   client: import("pg").PoolClient,
@@ -568,29 +735,46 @@ async function modelMessage(
     return simulatedMessage(actor, sessionId, revision, message, asked);
   const pendingLabel = ctx.pending?.libelle || null;
   const asks = asksQuestion(message);
+  // Liste demandée (autres formations, autres expériences) : le modèle lit chaque élément.
+  const group = asked && ctx.pending?.type === "groupe" ? ctx.pending : null;
   let info: Awaited<ReturnType<typeof questionAnswer>> | null = null;
   let extraction = {
     values: {} as Record<string, unknown>,
     ambiguous: [] as string[],
   };
+  let items: GroupItem[] = [];
   try {
     if (asks) info = await questionAnswer(ctx.row.campagne_id, message);
-    if (!asks || hasStatement(message))
-      extraction = await modelExtract(
-        message,
-        ctx.questions,
-        ctx.pending ?? null,
-      );
+    if (!asks || hasStatement(message)) {
+      if (group) items = await modelGroup(message, group);
+      else
+        extraction = await modelExtract(
+          message,
+          ctx.questions,
+          ctx.pending ?? null,
+        );
+    }
   } catch (e) {
     if (!(e instanceof ModelUnavailable)) throw e;
-    return {
-      answer:
-        "L’assistant ne répond pas pour le moment. Vos réponses déjà enregistrées sont conservées : continuez avec le formulaire ou réessayez dans un instant.",
-      sources: [],
-      simulation: false,
-      unavailable: true,
-      question: pendingLabel,
-    };
+    // Pour une liste, la lecture par règles prend le relais.
+    if (!group)
+      return {
+        answer:
+          "L’assistant ne répond pas pour le moment. Vos réponses déjà enregistrées sont conservées : continuez avec le formulaire ou réessayez dans un instant.",
+        sources: [],
+        simulation: false,
+        unavailable: true,
+        question: pendingLabel,
+      };
+  }
+  let note = "";
+  if (group && (!asks || hasStatement(message))) {
+    if (!items.length) items = groupItems(group.options.champs ?? [], message);
+    const list = groupValue(ctx.questions, group, items, ctx.answers);
+    if (list) {
+      extraction.values[group.code] = list.value;
+      note = incompleteNote(group, list.incomplete);
+    }
   }
   // Dernier contrôle M1 champ par champ : une valeur invalide est simplement écartée.
   const values: Record<string, unknown> = {};
@@ -619,19 +803,17 @@ async function modelMessage(
         values,
       );
     });
+  // Les valeurs comprises sont enregistrées par la page, qui affiche le reçu.
   const parts: string[] = [];
   if (info) parts.push(info.answer);
-  if (Object.keys(values).length)
-    parts.push(
-      "Voici ce que j’ai compris. C’est bien ça ? Corrigez si besoin, puis enregistrez — ou répondez simplement « oui ».",
-    );
+  if (note) parts.push(note);
   if (extraction.ambiguous.length)
     parts.push(
       "Plusieurs valeurs sont possibles pour : " +
         extraction.ambiguous.join(", ") +
         ". Pouvez-vous préciser laquelle est la bonne ?",
     );
-  if (!parts.length)
+  if (!parts.length && !Object.keys(values).length)
     parts.push(
       asked
         ? reask(ctx.pending, "Je n’ai pas bien saisi votre réponse.")
@@ -678,6 +860,34 @@ async function simulatedMessage(
       };
     const questions = await definitions(client, row.formulaire_version_id);
     const askedQ = askedQuestion(questions, asked);
+    // Liste demandée (autres formations, autres expériences) : lecture par règles.
+    if (askedQ?.type === "groupe") {
+      const list = groupValue(
+        questions,
+        askedQ,
+        groupItems(askedQ.options.champs ?? [], message),
+        await answersFor(client, row.id),
+      );
+      if (!list)
+        return {
+          answer: reask(askedQ, "Je n’ai pas bien compris votre liste."),
+          sources: [],
+          simulation: true,
+        };
+      await storeProposals(
+        client,
+        sessionId,
+        row.formulaire_version_id,
+        questions,
+        revision,
+        { [askedQ.code]: list.value },
+      );
+      return {
+        answer: incompleteNote(askedQ, list.incomplete),
+        sources: [],
+        simulation: true,
+      };
+    }
     const proposed: Record<string, unknown> = {};
     // « Je m’appelle Salma Alaoui » : prénom puis nom.
     const named = message.match(
@@ -765,12 +975,13 @@ async function simulatedMessage(
     const missing = ["degree", "school", "year"].filter(
       (code) => questions.some((q) => q.code === code) && !(code in values),
     );
+    // Les valeurs sûres sont enregistrées par la page ; le reste est redemandé ensuite.
     return {
       answer: ambiguousYear
-        ? "Plusieurs années sont mentionnées. Quelle est l’année d’obtention ? Confirmez uniquement les valeurs certaines ci-dessous et précisez l’année avec « year: 2024 » ou dans le formulaire."
+        ? "Plusieurs années sont mentionnées : je vous redemande l’année d’obtention."
         : degree && missing.length
-          ? "Proposition partielle : vous pouvez corriger les valeurs ci-dessous, puis compléter l’établissement et l’année dans le formulaire ou au prochain message. Rien n’est encore enregistré dans les réponses."
-          : "Voici ce que j’ai compris. C’est bien ça ? Corrigez si besoin, puis enregistrez — ou répondez simplement « oui ».",
+          ? "Réponse partielle : je vous demande ensuite ce qui manque."
+          : "",
       sources: [],
       simulation: true,
     };

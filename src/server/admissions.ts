@@ -2,8 +2,10 @@
  * Décisions après le concours : admission ou réponse négative (extension proposée,
  * à valider par l’ISCAE).
  *
- * La coordination coche elle-même les candidats : rien n’est décidé à partir des
- * notes, et aucun courrier ne mentionne de note. Chaque décision fige un courrier ;
+ * La coordination coche elle-même les candidats (elle peut s’aider du seuil
+ * d’admission fixé par le responsable pédagogique ou d’un fichier Excel
+ * complété) : rien n’est décidé sans sa confirmation, et aucun courrier ne
+ * mentionne de note. Chaque décision fige un courrier ;
  * l’e-mail renvoie vers l’espace candidat, où le courrier se télécharge après connexion.
  */
 import { z } from "zod";
@@ -15,6 +17,9 @@ import { renderLetter, type LetterSnapshot } from "./admission-letter.ts";
 import { decisionEmail } from "./mail-templates.ts";
 import { mailConfigured } from "./mailer.ts";
 import { deliver, siteUrl } from "./outbox.ts";
+import { templateFor } from "./modeles.ts";
+import { readDecisions } from "./results-export.ts";
+import { fillContent } from "../lib/modeles.ts";
 
 export const admissionSchema = z
   .object({
@@ -102,6 +107,10 @@ export async function admit(
     );
     const year = new Date().getFullYear();
     const refused = body.decision === "non_admis";
+    const annee =
+      (await c.query("SELECT annee FROM campagne WHERE id=$1", [session.campagne_id])).rows[0]?.annee ?? null;
+    // Lettre d’acceptation : modèle courant de la Coordination Concours, figé avec chaque décision.
+    const template = refused ? null : await templateFor(c, "lettre_acceptation");
     for (const p of people) {
       const full = [p.prenom, p.nom].filter(Boolean).join(" ").trim() || p.name;
       const epreuves = (
@@ -126,6 +135,18 @@ export async function admit(
         decide_le: new Date().toISOString(),
         decision: body.decision,
         epreuves,
+        annee,
+        ...(template
+          ? {
+              modele: fillContent(template.contenu, {
+                prenom: p.prenom || full.split(" ")[0],
+                nom: full,
+                annee: annee || session.libelle,
+                session: session.libelle,
+                code: p.code_candidat,
+              }),
+            }
+          : {}),
       };
       const created = (
         await c.query(
@@ -163,6 +184,52 @@ export async function admit(
         body.renvoyer,
       );
   return listAdmissions(actor, sessionId);
+}
+
+/**
+ * Lit l’Excel des résultats complété (colonne « Décision ») et renvoie les
+ * candidats à cocher. Rien n’est enregistré : la coordination confirme ensuite.
+ */
+export async function importDecisions(actor: Actor, sessionId: string, bytes: Buffer) {
+  ensure(bytes.length <= 10 * 1024 * 1024, 413, "FICHIER_TROP_LOURD", "Le fichier dépasse 10 Mo.");
+  const parsed = await readDecisions(bytes);
+  ensure(!("error" in parsed), 422, "FICHIER_ILLISIBLE", "error" in parsed ? parsed.error! : "");
+  const { items, unknown } = parsed as Exclude<typeof parsed, { error: string }>;
+  return transaction(async (c) => {
+    await sessionFor(c, actor, sessionId);
+    const known = (
+      await c.query(
+        `SELECT DISTINCT d.id,ca.code_candidat,ad.decision AS deja
+         FROM affectation a JOIN candidature d ON d.id=a.candidature_id JOIN candidat ca ON ca.id=d.candidat_id
+         LEFT JOIN admission ad ON ad.session_id=a.session_id AND ad.candidature_id=d.id
+         WHERE a.session_id=$1 AND ca.code_candidat=ANY($2::text[])`,
+        [sessionId, items.map((i) => i.code)],
+      )
+    ).rows;
+    const byCode = new Map(known.map((k) => [k.code_candidat as string, k]));
+    const admis: string[] = [],
+      non_admis: string[] = [],
+      dejaDecides: string[] = [],
+      introuvables: string[] = [];
+    for (const i of items) {
+      const k = byCode.get(i.code);
+      if (!k) {
+        introuvables.push(i.code);
+        continue;
+      }
+      if (!i.decision) continue;
+      if (k.deja) {
+        if (k.deja !== i.decision) dejaDecides.push(i.code);
+        continue;
+      }
+      (i.decision === "admis" ? admis : non_admis).push(k.id);
+    }
+    await traceM2(c, actor, "decisions_importees", "session_concours", sessionId, null, {
+      admis: admis.length,
+      non_admis: non_admis.length,
+    });
+    return { admis, non_admis, dejaDecides, introuvables, illisibles: unknown };
+  });
 }
 
 /** Lettre PDF : le candidat concerné ou la coordination de la campagne. */

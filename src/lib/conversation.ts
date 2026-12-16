@@ -3,8 +3,9 @@
  * enchaînement, et lecture déterministe des réponses courtes (oui/non, nombre,
  * date, choix, texte court). Partagé par la page et le serveur.
  *
- * Une réponse lue ici reste une proposition : le candidat la confirme avant tout
- * enregistrement, et le serveur la valide avec les règles du formulaire.
+ * Une réponse lue ici est validée par le serveur avec les règles du formulaire, puis
+ * enregistrée sans étape de confirmation (choix de l’ISCAE à valider) : le candidat
+ * la voit dans le reçu et peut la corriger dans le récapitulatif.
  */
 import type { Question } from "./m1-types.ts";
 import { IDENTIFIER, labelFor, normalizeIdentifier } from "./dossier.ts";
@@ -144,6 +145,9 @@ const CHOICE_ALIASES: Record<string, string[]> = {
 };
 const isPhone = (q: ConvQuestion) =>
   /telephone|portable|mobile|gsm|\btel\b/.test(plain(q.code + " " + q.libelle));
+/** « Aucune », « rien d’autre », « pas d’autre formation » : liste vide. */
+const NONE =
+  /^(aucun|aucune|rien|neant|pas d autres?|je n ai (pas|rien|aucun|aucune)|non aucun|c est tout|that s all|none|nothing)\b/;
 /** Formules d’introduction retirées d’une réponse courte : « c’est … », « mon nom est … ». */
 const LEAD =
   /^\s*(?:c['’]?\s?est|ce sera|il s['’]agit d[eu]|mon (?:nom(?: de famille)?|pr[ée]nom|num[ée]ro(?: de t[ée]l[ée]phone)?|t[ée]l[ée]phone|t[ée]l|adresse|cin|poste|employeur|dipl[ôo]me|[ée]cole|[ée]tablissement)(?:\s+(?:est|c['’]?\s?est|:))?|ma nationalit[ée](?:\s+(?:est|c['’]?\s?est|:))?|je suis(?: de nationalit[ée])?|j['’]habite(?:\s+(?:à|au|en))?|je travaille (?:chez|à|au|pour|comme|en tant que)|:)\s*/i;
@@ -208,6 +212,9 @@ export function directAnswer(
       });
       return near.length === 1 ? { value: near[0] } : null;
     }
+    case "groupe":
+      // « Non », « aucune », « rien d’autre » : la rubrique est répondue, sans élément.
+      return isNo(raw) || NONE.test(t) ? { value: [] } : null;
     case "texte": {
       const max = q.options.maxLength ?? 2000;
       // Numéro de pièce d’identité : « mon passeport c’est le XY 123 4567 ».
@@ -251,6 +258,14 @@ export function directAnswer(
 /* ---------- Formulation des questions ---------- */
 
 const PHRASES: [RegExp, string][] = [
+  [
+    /^autres formations/,
+    "Avez-vous suivi d’autres formations après ce diplôme (autre diplôme, certificat, formation continue) ? Si oui, citez-les toutes avec l’établissement et l’année.",
+  ],
+  [
+    /^autres experiences/,
+    "Avant votre poste actuel, quelles autres expériences professionnelles avez-vous eues ? Citez-les toutes avec l’employeur et les années.",
+  ],
   [/^nom( de famille)?$/, "Quel est votre nom de famille ?"],
   [/^prenom/, "Et votre prénom ?"],
   [/telephone|portable|gsm|mobile/, "À quel numéro de téléphone peut-on vous joindre ?"],
@@ -328,7 +343,18 @@ export function answerHint(q: ConvQuestion) {
     return (
       "Quelques phrases suffisent" +
       (q.options.minLength ? ` (au moins ${q.options.minLength} caractères)` : "") +
-      ". Je vous montrerai le texte avant de l’enregistrer."
+      "." +
+      (q.options.ouPiece
+        ? " Vous préférez joindre votre lettre de motivation ? Cliquez sur « Je joins plutôt ma lettre » : l’un ou l’autre suffit."
+        : "")
+    );
+  if (q.type === "groupe")
+    return (
+      "Écrivez tout en un seul message, par exemple : « " +
+      (q.options.champs?.some((f) => f.code === "poste")
+        ? "Chef de projet chez Lydec de 2012 à 2016, puis contrôleur de gestion chez Marjane de 2016 à 2019"
+        : "Certificat PMP au PMI en 2019, et un DU en finance à l’Université Hassan II en 2021") +
+      " ». Répondez « non » si vous n’en avez pas."
     );
   if (q.type === "booleen" && q.obligatoire)
     return "Répondez « oui » pour confirmer : c’est obligatoire pour déposer le dossier.";
@@ -417,17 +443,37 @@ export function composeTurn({
 
 /* ---------- Enchaînement ---------- */
 
-/** Questions que la conversation peut poser (les rubriques répétables restent au formulaire). */
+/**
+ * Rubriques que la conversation ne pose pas : elles sont déduites des autres
+ * réponses (sexe d’après le prénom, secteur d’après le poste et l’employeur), puis
+ * enregistrées et affichées dans le reçu. Règle proposée, à valider par l’ISCAE.
+ */
+export const AUTOMATIQUES = ["sexe", "secteur"];
+
+/** Questions que la conversation pose, dans l’ordre du formulaire. */
 export const askable = <T extends ConvQuestion>(questions: T[]) =>
   questions
-    .filter((q) => q.type !== "groupe")
+    .filter((q) => !AUTOMATIQUES.includes(q.code))
     .sort((a, b) => (a.ordre ?? 0) - (b.ordre ?? 0));
+
+/**
+ * Question « écrite ou jointe » (motivation) : obligatoire tant que la pièce
+ * associée (lettre de motivation) n’est pas jointe.
+ */
+export const isRequired = (q: ConvQuestion) => q.obligatoire || !!q.options?.ouPiece;
 
 export function isAnswered(q: ConvQuestion, v: unknown) {
   if (v === undefined || v === null || v === "") return false;
   if (q.type === "booleen") return q.obligatoire ? v === true : typeof v === "boolean";
-  if (Array.isArray(v)) return v.length > 0;
+  // Rubrique répétable : une liste vide enregistrée signifie « aucune ».
+  if (Array.isArray(v)) return q.type === "groupe" || v.length > 0;
   return true;
+}
+
+/** Bouton « non » d’une rubrique répétable : « Non, aucune autre formation ». */
+export function noneLabel(q: ConvQuestion) {
+  const element = (q.options.element || "élément").toLowerCase();
+  return "Non, aucune autre " + element;
 }
 
 export function nextQuestion<T extends ConvQuestion>(
@@ -442,10 +488,16 @@ export function nextQuestion<T extends ConvQuestion>(
   );
 }
 
-export function progressOf(questions: ConvQuestion[], answers: Record<string, unknown>) {
+/** `covered` : questions déjà couvertes autrement (lettre de motivation jointe). */
+export function progressOf(
+  questions: ConvQuestion[],
+  answers: Record<string, unknown>,
+  covered: Iterable<string> = [],
+) {
   const list = askable(questions);
+  const done = new Set(covered);
   return {
-    done: list.filter((q) => isAnswered(q, answers[q.code])).length,
+    done: list.filter((q) => done.has(q.code) || isAnswered(q, answers[q.code])).length,
     total: list.length,
   };
 }

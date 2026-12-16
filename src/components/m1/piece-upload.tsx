@@ -43,24 +43,99 @@ function FileIcon({ mime }: { mime: string }) {
   );
 }
 
+/** Message d’erreur si le fichier ne convient pas (format, poids), sinon null. */
+export function fileProblem(category: Category, file: File) {
+  if (file.type && category.formats.length && !category.formats.includes(file.type))
+    return `« ${file.name} » n’est pas accepté : formats ${formatList(category.formats)}.`;
+  if (file.size > category.max_octets)
+    return `« ${file.name} » pèse ${fileSize(file.size)} : la limite est de ${fileSize(category.max_octets)}. Réduisez-le (par exemple en l’exportant en PDF compressé) puis réessayez.`;
+  return null;
+}
+
+function stateOf(piece: Piece) {
+  return piece.etat_verification === "conforme"
+    ? { label: "Vérifiée", tone: "ok" }
+    : piece.etat_verification === "a_remplacer"
+      ? { label: "À remplacer", tone: "warn" }
+      : { label: "Pas encore vérifiée", tone: "wait" };
+}
+
+/** Un fichier joint : vignette, nom, format, poids, date, état et « Retirer ». */
+function FileLine({
+  piece,
+  fresh,
+  onWithdraw,
+}: {
+  piece: Piece;
+  fresh: boolean;
+  onWithdraw?: () => void;
+}) {
+  const state = stateOf(piece);
+  return (
+    <div className={"pu-file" + (fresh ? " just-sent" : "")}>
+      {piece.mime.startsWith("image/") ? (
+        <img
+          className="pu-thumb"
+          src={`/api/v1/pieces/${piece.id}/contenu`}
+          alt=""
+          loading="lazy"
+        />
+      ) : (
+        <FileIcon mime={piece.mime} />
+      )}
+      <div className="pu-meta">
+        <a href={`/api/v1/pieces/${piece.id}/contenu`} title="Télécharger le fichier">
+          {piece.nom_original}
+        </a>
+        <span>
+          {formatName(piece.mime)} · {fileSize(Number(piece.octets))} · ajouté le{" "}
+          {new Date(piece.depose_le).toLocaleString("fr-FR", {
+            day: "numeric",
+            month: "short",
+            year: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          })}
+        </span>
+      </div>
+      <span className={"pu-state " + state.tone}>{state.label}</span>
+      {onWithdraw && (
+        <button
+          type="button"
+          className="text-button pu-remove"
+          onClick={onWithdraw}
+          aria-label={"Retirer " + piece.nom_original}
+        >
+          Retirer
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
- * Pièce du dossier : fichier déjà joint (nom, format, poids, date, état) et zone
+ * Pièce du dossier : fichiers déjà joints (nom, format, poids, date, état) et zone
  * d’envoi par clic ou glisser-déposer, avec contrôle du format et du poids avant
- * l’envoi. Le serveur refait les mêmes contrôles.
+ * l’envoi. Le serveur refait les mêmes contrôles. Une catégorie « multiple »
+ * (attestations de travail…) garde tous les fichiers ; sinon le nouveau remplace
+ * l’ancien.
  */
 export function PieceUpload({
   category,
-  piece,
+  pieces,
   writable,
   blocked,
   onUpload,
+  onWithdraw,
 }: {
   category: Category;
-  piece?: Piece;
+  /** Fichiers actuellement joints dans cette catégorie. */
+  pieces: Piece[];
   writable: boolean;
   /** Raison pour laquelle l’envoi est momentanément impossible. */
   blocked?: string;
   onUpload: (file: File) => Promise<void>;
+  onWithdraw?: (piece: Piece) => Promise<void>;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -70,6 +145,8 @@ export function PieceUpload({
   const [sent, setSent] = useState(false);
   const formats = formatList(category.formats);
   const limit = fileSize(category.max_octets);
+  const multiple = category.multiple === true;
+  const piece = pieces[pieces.length - 1];
   useEffect(
     () => () => {
       if (preview) URL.revokeObjectURL(preview);
@@ -81,16 +158,8 @@ export function PieceUpload({
     setError("");
     setSent(false);
     if (!file || sending) return;
-    if (file.type && category.formats.length && !category.formats.includes(file.type)) {
-      setError(`« ${file.name} » n’est pas accepté : formats ${formats}.`);
-      return;
-    }
-    if (file.size > category.max_octets) {
-      setError(
-        `« ${file.name} » pèse ${fileSize(file.size)} : la limite est de ${limit}. Réduisez-le (par exemple en l’exportant en PDF compressé) puis réessayez.`,
-      );
-      return;
-    }
+    const problem = fileProblem(category, file);
+    if (problem) return setError(problem);
     setSending(file);
     setPreview(file.type.startsWith("image/") ? URL.createObjectURL(file) : null);
     try {
@@ -103,48 +172,29 @@ export function PieceUpload({
       setPreview(null);
     }
   }
+  async function withdraw(p: Piece) {
+    if (!onWithdraw || !window.confirm(`Retirer « ${p.nom_original} » du dossier ?`)) return;
+    setError("");
+    setSent(false);
+    try {
+      await onWithdraw(p);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
 
   const disabled = !!blocked || !!sending;
-  const state =
-    piece?.etat_verification === "conforme"
-      ? { label: "Vérifiée", tone: "ok" }
-      : piece?.etat_verification === "a_remplacer"
-        ? { label: "À remplacer", tone: "warn" }
-        : piece
-          ? { label: "Pas encore vérifiée", tone: "wait" }
-          : null;
-
   return (
     <div className="pu">
-      {piece ? (
-        <div className={"pu-file" + (sent ? " just-sent" : "")}>
-          {piece.mime.startsWith("image/") ? (
-            <img
-              className="pu-thumb"
-              src={`/api/v1/pieces/${piece.id}/contenu`}
-              alt=""
-              loading="lazy"
-            />
-          ) : (
-            <FileIcon mime={piece.mime} />
-          )}
-          <div className="pu-meta">
-            <a href={`/api/v1/pieces/${piece.id}/contenu`} title="Télécharger le fichier">
-              {piece.nom_original}
-            </a>
-            <span>
-              {formatName(piece.mime)} · {fileSize(Number(piece.octets))} · ajouté le{" "}
-              {new Date(piece.depose_le).toLocaleString("fr-FR", {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </span>
-          </div>
-          {state && <span className={"pu-state " + state.tone}>{state.label}</span>}
-        </div>
+      {pieces.length ? (
+        pieces.map((p) => (
+          <FileLine
+            key={p.id}
+            piece={p}
+            fresh={sent && p === piece}
+            onWithdraw={writable && onWithdraw && !disabled ? () => void withdraw(p) : undefined}
+          />
+        ))
       ) : (
         !writable && <p className="pu-missing">Aucun fichier joint.</p>
       )}
@@ -179,7 +229,7 @@ export function PieceUpload({
             className="visually-hidden"
             accept={category.formats.join(",")}
             disabled={disabled}
-            aria-label={(piece ? "Remplacer " : "Joindre ") + category.libelle}
+            aria-label={(piece ? (multiple ? "Ajouter à " : "Remplacer ") : "Joindre ") + category.libelle}
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = "";
@@ -212,12 +262,17 @@ export function PieceUpload({
               </svg>
               <span>
                 <strong>
-                  {piece ? "Remplacer le fichier" : "Choisir un fichier"}
+                  {!piece
+                    ? "Choisir un fichier"
+                    : multiple
+                      ? "Ajouter un autre fichier"
+                      : "Remplacer le fichier"}
                 </strong>{" "}
                 ou glissez-le ici
                 <small>
                   {formats} · {limit} maximum
-                  {piece ? " · le nouveau fichier remplace l’actuel" : ""}
+                  {piece && !multiple ? " · le nouveau fichier remplace l’actuel" : ""}
+                  {multiple ? " · autant de fichiers que nécessaire (10 au plus)" : ""}
                 </small>
               </span>
             </button>
@@ -231,5 +286,67 @@ export function PieceUpload({
         </p>
       )}
     </div>
+  );
+}
+
+/**
+ * Bouton compact « Joindre », « Remplacer » ou « Ajouter » (récapitulatif) : ouvre
+ * le choix de fichier, contrôle le format et le poids, puis envoie.
+ */
+export function PieceButton({
+  category,
+  hasFile,
+  disabled,
+  onUpload,
+}: {
+  category: Category;
+  hasFile: boolean;
+  disabled?: boolean;
+  onUpload: (file: File) => Promise<void>;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const label = !hasFile ? "Joindre" : category.multiple ? "Ajouter" : "Remplacer";
+  return (
+    <span className="pu-quick">
+      <button
+        type="button"
+        className="secondary small-button"
+        disabled={disabled || sending}
+        onClick={() => input.current?.click()}
+      >
+        {sending ? "Envoi…" : label}
+      </button>
+      <input
+        ref={input}
+        type="file"
+        className="visually-hidden"
+        accept={category.formats.join(",")}
+        aria-label={label + " · " + category.libelle}
+        tabIndex={-1}
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          setError("");
+          const problem = fileProblem(category, file);
+          if (problem) return setError(problem);
+          setSending(true);
+          try {
+            await onUpload(file);
+          } catch (err) {
+            setError((err as Error).message);
+          } finally {
+            setSending(false);
+          }
+        }}
+      />
+      {error && (
+        <span className="pu-error" role="alert">
+          {error}
+        </span>
+      )}
+    </span>
   );
 }

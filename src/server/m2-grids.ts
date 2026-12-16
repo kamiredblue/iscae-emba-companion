@@ -5,6 +5,7 @@ import { query, transaction } from "./db.ts";
 import { ensure } from "./errors.ts";
 import { currentRole, role, sameRevision, traceM2 } from "./m2-access.ts";
 import type { createGridSchema, updateGridSchema } from "./m2-validation.ts";
+import { WRITTEN_GRID_CODE } from "./sessions.ts";
 export async function listGrids(actor: Actor, q = "") {
   ensure(
     actor.roles.includes("admin_fonctionnel") ||
@@ -14,8 +15,8 @@ export async function listGrids(actor: Actor, q = "") {
     "Accès aux grilles refusé.",
   );
   return query(
-    "SELECT g.*, (SELECT count(*)::int FROM critere WHERE grille_version_id=g.id) AS criteres_count FROM grille_version g WHERE ($1 OR g.etat='publie') AND (g.code ILIKE '%'||$2||'%' OR g.libelle ILIKE '%'||$2||'%') ORDER BY g.code,g.numero DESC LIMIT 200",
-    [actor.roles.includes("admin_fonctionnel"), q],
+    "SELECT g.*, (SELECT count(*)::int FROM critere WHERE grille_version_id=g.id) AS criteres_count, (SELECT COALESCE(sum(note_max-note_min),0) FROM critere WHERE grille_version_id=g.id) AS total FROM grille_version g WHERE ($1 OR g.etat='publie') AND g.code<>$3 AND (g.code ILIKE '%'||$2||'%' OR g.libelle ILIKE '%'||$2||'%') ORDER BY g.code,g.numero DESC LIMIT 200",
+    [actor.roles.includes("admin_fonctionnel"), q, WRITTEN_GRID_CODE],
   );
 }
 export async function gridFor(
@@ -86,6 +87,12 @@ export async function createGrid(
   input: z.infer<typeof createGridSchema>,
 ) {
   role(actor, "admin_fonctionnel");
+  ensure(
+    input.code !== WRITTEN_GRID_CODE,
+    422,
+    "CODE_RESERVE",
+    "Ce nom de grille est réservé. Choisissez-en un autre.",
+  );
   return transaction(async (c) => {
     await currentRole(c, actor, "admin_fonctionnel");
     await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
@@ -198,12 +205,24 @@ export async function publishGrid(actor: Actor, id: string, revision: number) {
       "GRILLE_IMMUABLE",
       "Cette grille est déjà publiée.",
     );
+    const criteria = (
+      await c.query("SELECT note_min,note_max FROM critere WHERE grille_version_id=$1", [id])
+    ).rows;
     ensure(
-      (await c.query("SELECT 1 FROM critere WHERE grille_version_id=$1", [id]))
-        .rows.length,
+      criteria.length,
       422,
       "GRILLE_VIDE",
       "Ajoutez au moins un critère avant de publier.",
+    );
+    // La note de l’oral est la somme des points : le barème doit faire 20 points.
+    const total = criteria.reduce((n, c) => n + Number(c.note_max) - Number(c.note_min), 0);
+    ensure(
+      Math.abs(total - 20) < 1e-9 && criteria.every((c) => Number(c.note_min) === 0),
+      422,
+      "BAREME_NON_20",
+      "Les points des critères doivent faire 20 au total (actuellement " +
+        String(Math.round(total * 100) / 100).replace(".", ",") +
+        ").",
     );
     await c.query(
       "UPDATE grille_version SET etat='retire',revision=revision+1 WHERE code=$1 AND etat='publie'",

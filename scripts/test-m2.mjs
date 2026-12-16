@@ -88,7 +88,7 @@ try {
   ])
     await login(c, email);
   const campaigns = await api(co, "concours/options"),
-    campaign = campaigns.campagnes.find((c) => c.code === "ESSAI-M1");
+    campaign = campaigns.campagnes.find((c) => ["2026-2027", "ESSAI-M1"].includes(c.code));
   assert.ok(campaign);
   const evaluator = await post(
     admin,

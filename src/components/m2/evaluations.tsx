@@ -15,6 +15,7 @@ import {
   grade,
   dateTime,
   slotWhen,
+  time,
   type Criterion,
 } from "./common";
 import { History, type HistoryItem } from "./review";
@@ -27,7 +28,10 @@ type Evaluation = {
   candidature_id: string;
   session: string;
   epreuve: string;
-  commission: string;
+  /** « ecrit » (une note sur 20) ou « oral » (grille en points). */
+  type: string;
+  commission: string | null;
+  points?: string | number | null;
   lieu: string;
   debut: string;
   fin: string;
@@ -57,6 +61,12 @@ export function EvaluationsPage({ initialId }: { initialId?: string }) {
   );
 }
 
+/** « samedi 16 janv. 2027 · 09:00 – 12:00 » pour l’écrit, « … · passage à 10:30 » pour l’oral. */
+const when = (e: { type: string; debut: string; fin: string }) =>
+  e.type === "oral"
+    ? slotWhen(e.debut, e.fin).split(" · ")[0] + " · passage à " + time(e.debut)
+    : slotWhen(e.debut, e.fin);
+
 function EvaluationList({ onOpen }: { onOpen: (id: string) => void }) {
   const [q, setQ] = useState(""),
     [etat, setEtat] = useState("");
@@ -66,10 +76,13 @@ function EvaluationList({ onOpen }: { onOpen: (id: string) => void }) {
   const items = r.data?.items || [];
   return (
     <>
-      <p className="eyebrow">ESPACE ÉVALUATEUR</p>
-      <h1>Mes évaluations</h1>
+      <p className="eyebrow">NOTES DU CONCOURS</p>
+      <h1>Mes notes à saisir</h1>
       <ol className="mini-steps lead-steps">
-        <li>Cliquez sur « Noter » à côté d’un candidat.</li>
+        <li>
+          Cliquez sur « Noter » à côté d’un candidat (épreuve écrite : une note
+          sur 20 ; entretien oral : les points de la grille, total sur 20).
+        </li>
         <li>
           Saisissez les notes et enregistrez : vous pouvez revenir plus tard.
         </li>
@@ -106,7 +119,7 @@ function EvaluationList({ onOpen }: { onOpen: (id: string) => void }) {
           <p className="muted empty-state">
             {q || etat
               ? "Aucune évaluation ne correspond à ces filtres."
-              : "Aucun candidat ne vous est confié pour l’instant. La coordination vous inscrira dans un jury."}
+              : "Aucun candidat ne vous est confié pour l’instant. Si vous présidez un jury, vos candidats apparaîtront quand la Coordination Concours aura planifié l’oral ; si vous corrigez l’écrit, quand elle aura inscrit les candidats."}
           </p>
         )}
         {items.length > 0 && (
@@ -135,9 +148,10 @@ function EvaluationList({ onOpen }: { onOpen: (id: string) => void }) {
                       <small>{e.session}</small>
                     </td>
                     <td>
-                      {slotWhen(e.debut, e.fin)}
+                      {when(e)}
                       <small>
-                        {e.lieu} · {e.commission}
+                        {e.lieu}
+                        {e.commission ? " · " + e.commission : ""}
                       </small>
                     </td>
                     <td>
@@ -176,7 +190,9 @@ function EvaluationDetail({ id, back }: { id: string; back: () => void }) {
       <button className="back-link text-button" onClick={back}>
         ← Retour à ma liste
       </button>
-      <p className="eyebrow">ESPACE ÉVALUATEUR</p>
+      <p className="eyebrow">
+        {r.data?.type === "ecrit" ? "ÉPREUVE ÉCRITE" : "ENTRETIEN ORAL"}
+      </p>
       <h1>{r.data ? "Noter " + r.data.candidat : "Évaluation"}</h1>
       <Loading loading={r.loading && !r.data} error={r.error} />
       {r.data && (
@@ -240,6 +256,10 @@ function EvaluationForm({
     );
   });
   const filled = notes.filter((n) => n.valeur !== "").length;
+  const written = e.type === "ecrit";
+  // Total des points saisis (oral : la note est la somme des points de la grille).
+  const total = notes.reduce((t, n) => t + (n.valeur === "" ? 0 : Number(n.valeur) || 0), 0);
+  const scale = e.criteres.reduce((t, c) => t + Number(c.note_max) - Number(c.note_min), 0);
   const update = (i: number, key: "valeur" | "commentaire", value: string) =>
     setNotes((old) =>
       old.map((n, index) => (index === i ? { ...n, [key]: value } : n)),
@@ -268,15 +288,18 @@ function EvaluationForm({
           <div>
             <dt>Quand et où</dt>
             <dd>
-              {slotWhen(e.debut, e.fin)} · {e.lieu} · {e.commission}
+              {when(e)} · {e.lieu}
+              {e.commission ? " · " + e.commission : ""}
             </dd>
           </div>
-          <div>
-            <dt>Grille</dt>
-            <dd>
-              {e.grille} (version {e.grille_numero})
-            </dd>
-          </div>
+          {!written && (
+            <div>
+              <dt>Grille</dt>
+              <dd>
+                {e.grille} (version {e.grille_numero})
+              </dd>
+            </div>
+          )}
           <div>
             <dt>État</dt>
             <dd>
@@ -303,13 +326,19 @@ function EvaluationForm({
       >
         <section className="panel">
           <h2 className="with-help">
-            Notes
-            <Help text="Une note par critère, dans le barème indiqué. Les commentaires marqués « obligatoire » sont nécessaires pour valider." />
+            {written ? "Note de l’épreuve écrite" : "Points de la grille"}
+            <Help
+              text={
+                written
+                  ? "Une seule note sur 20 pour la copie. Les demi-points et les décimales sont acceptés (ex. 14,5)."
+                  : "Donnez des points pour chaque critère, entre 0 et le maximum indiqué. La note de l’oral est la somme des points (sur 20)."
+              }
+            />
           </h2>
           {e.criteres.map((c, i) => (
             <fieldset key={c.id} className="m2-criterion" disabled={locked}>
               <legend>
-                {c.libelle}
+                {written ? "Note sur 20" : c.libelle + " (sur " + grade(Number(c.note_max) - Number(c.note_min)) + " points)"}
                 {Number(c.coefficient) !== 1 && (
                   <small className="m2-muted inline">
                     {" "}
@@ -320,7 +349,8 @@ function EvaluationForm({
               <div className="note-grid">
                 <Field
                   label={
-                    "Note (de " +
+                    (written ? "Note" : "Points") +
+                    " (de " +
                     grade(Number(c.note_min)) +
                     " à " +
                     grade(Number(c.note_max)) +
@@ -369,6 +399,12 @@ function EvaluationForm({
               </div>
             </fieldset>
           ))}
+          {!written && (
+            <p className="grid-total ok" role="status">
+              Note de l’oral : <strong>{grade(total, 2)} / {grade(scale)}</strong>
+              {filled < e.criteres.length ? " (incomplète)" : ""}
+            </p>
+          )}
           {!locked && needsReason && (
             <Field
               label="Raison de la modification (facultatif)"

@@ -3,24 +3,16 @@ import { ensure } from "./errors.ts";
 const id = z.uuid();
 const revision = z.number().int().min(0);
 const label = z.string().trim().min(1).max(200);
-const date = z.iso.date();
 const instant = z.iso.datetime({ offset: true });
-const ids = z
-  .array(id)
-  .min(1)
-  .max(30)
-  .refine(
-    (v) => new Set(v).size === v.length,
-    "Une personne est cochée deux fois.",
-  );
 export const criterionSchema = z
   .object({
     code: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,49}$/),
     libelle: label,
-    noteMin: z.number().finite().min(0).max(1000),
+    // Grille en points : chaque critère va de 0 à son maximum, sans coefficient.
+    noteMin: z.number().finite().min(0).max(1000).default(0),
     noteMax: z.number().finite().min(0).max(1000),
-    coefficient: z.number().finite().positive().max(1000),
-    commentaireRequis: z.boolean(),
+    coefficient: z.number().finite().positive().max(1000).default(1),
+    commentaireRequis: z.boolean().default(false),
   })
   .strict()
   .refine(
@@ -45,43 +37,18 @@ export const updateGridSchema = z
   .object({ ...gridFields, revision })
   .strict()
   .refine(uniqueCriteria, "Deux critères portent le même nom.");
-export const sessionSchema = z
-  .object({ campagneId: id, libelle: label, debuteLe: date, finitLe: date })
-  .strict()
-  .refine((v) => v.finitLe >= v.debuteLe, "La fin doit être après le début.");
 export const updateSessionSchema = z
   .object({
     revision,
     libelle: label,
-    debuteLe: date,
-    finitLe: date,
     etat: z.enum(["preparation", "ouverte", "cloturee"]),
   })
-  .strict()
-  .refine((v) => v.finitLe >= v.debuteLe, "La fin doit être après le début.");
-export const examSchema = z
-  .object({
-    libelle: label,
-    type: z.enum(["ecrit", "oral"]),
-    grilleVersionId: id.nullable(),
-  })
   .strict();
-export const updateExamSchema = examSchema.extend({ revision });
-export const commissionSchema = z
-  .object({ libelle: label, evaluateurIds: ids })
-  .strict();
-export const updateCommissionSchema = commissionSchema.extend({ revision });
-export const slotSchema = z
-  .object({ commissionId: id, lieu: label, debut: instant, fin: instant })
-  .strict()
-  .refine(
-    (v) => new Date(v.fin) > new Date(v.debut),
-    "La fin doit être après le début.",
-  );
-export const updateSlotSchema = z
+/** Horaire de l’écrit : salle, début, fin et évaluateur de l’épreuve écrite. */
+export const writtenSlotSchema = z
   .object({
-    revision,
-    commissionId: id,
+    revision: revision.optional(),
+    correcteurId: id,
     lieu: label,
     debut: instant,
     fin: instant,
@@ -89,13 +56,51 @@ export const updateSlotSchema = z
   .strict()
   .refine(
     (v) => new Date(v.fin) > new Date(v.debut),
-    "La fin doit être après le début.",
+    "L’heure de fin doit être après l’heure de début.",
   );
-export const assignmentSchema = z
-  .object({ candidatureId: id, creneauId: id, evaluateurIds: ids })
+export const enrollSchema = z
+  .object({ creneauId: id, candidatureIds: z.array(id).min(1).max(3000) })
   .strict();
+export const commissionSchema = z
+  .object({
+    libelle: label,
+    presidentId: id,
+    // Autres membres du jury (le président est ajouté automatiquement).
+    evaluateurIds: z.array(id).max(30).default([]),
+  })
+  .strict();
+export const updateCommissionSchema = commissionSchema.extend({ revision });
+export const repartitionSchema = z
+  .object({ nombre: z.number().int().min(1).max(26) })
+  .strict();
+export const moveSchema = z
+  .object({ candidatureId: id, commissionId: id })
+  .strict();
+/** Oral d’un jury : début, salle et durée de passage de chaque candidat (minutes). */
+/** Pause facultative (déjeuner…) : aucun entretien ne la chevauche. */
+export const oralPlanSchema = z
+  .object({
+    lieu: label,
+    debut: instant,
+    duree: z.number().int().min(5).max(240),
+    pauseDebut: instant.optional(),
+    pauseFin: instant.optional(),
+  })
+  .strict()
+  .refine((x) => !x.pauseDebut === !x.pauseFin, {
+    message: "Indiquez le début et la fin de la pause, ou aucun des deux.",
+    path: ["pauseFin"],
+  })
+  .refine(
+    (x) =>
+      !x.pauseDebut ||
+      !x.pauseFin ||
+      (Date.parse(x.pauseFin) > Date.parse(x.pauseDebut) &&
+        Date.parse(x.pauseFin) - Date.parse(x.pauseDebut) <= 4 * 3600000),
+    { message: "La pause doit finir après son début, et durer 4 heures au plus.", path: ["pauseFin"] },
+  );
 export const updateAssignmentSchema = z
-  .object({ revision, creneauId: id, evaluateurIds: ids })
+  .object({ revision, creneauId: id })
   .strict();
 export const notesSchema = z
   .object({
@@ -116,14 +121,14 @@ export const notesSchema = z
   .strict();
 export const ruleSchema = z
   .object({
-    nature: z.enum(["fictive", "officielle"]),
-    reference: z.string().trim().min(5).max(500),
-    confirmation: z.literal(true),
-    algorithmeCode: z.literal("moyenne_ponderee_sur20"),
     coefficients: z.record(id, z.number().finite().positive().max(1000)),
     decimales: z.number().int().min(0).max(4),
+    /** Note finale à partir de laquelle un candidat est proposé à l’admission. */
+    seuil: z.number().finite().min(0).max(20).nullable(),
   })
   .strict();
+/** Règle par défaut d’une session : écrit × 1, oral × 1, deux décimales, sans seuil. */
+export const DEFAULT_RULE = { decimales: 2, seuil: null as number | null };
 export type Criterion = {
   id: string;
   note_min: string | number;
@@ -174,21 +179,22 @@ export function validateNotes(
       // tous les commentaires sont facultatifs.
     }
 }
+/**
+ * Note d’une évaluation sur 20 : somme des points obtenus, ramenée sur 20 si le
+ * barème total n’est pas 20 (anciennes grilles). Avec une grille de l’oral dont
+ * les points font 20 (ex. 5 + 6 + 9), la note est exactement la somme.
+ */
 export function weightedGrade(
   criteria: Criterion[],
   notes: { critere_id: string; valeur: number | string | null }[],
 ) {
-  let total = 0,
-    weights = 0;
+  let points = 0,
+    scale = 0;
   for (const c of criteria) {
     const note = notes.find((n) => n.critere_id === c.id);
     if (!note || note.valeur === null) return null;
-    total +=
-      ((Number(note.valeur) - Number(c.note_min)) /
-        (Number(c.note_max) - Number(c.note_min))) *
-      20 *
-      Number(c.coefficient);
-    weights += Number(c.coefficient);
+    points += Number(note.valeur) - Number(c.note_min);
+    scale += Number(c.note_max) - Number(c.note_min);
   }
-  return weights > 0 ? total / weights : null;
+  return scale > 0 ? (points / scale) * 20 : null;
 }

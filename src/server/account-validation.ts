@@ -3,6 +3,7 @@ export const roleSchema = z.enum([
   "candidat",
   "coordination",
   "evaluateur",
+  "correcteur_ecrit",
   "admin_fonctionnel",
   "admin_technique",
 ]);
@@ -10,7 +11,7 @@ const permissions = {
   roles: z
     .array(roleSchema)
     .min(1)
-    .max(5)
+    .max(6)
     .refine(
       (values) => new Set(values).size === values.length,
       "Rôle en double.",
