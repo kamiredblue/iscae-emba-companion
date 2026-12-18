@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cvAnswers, inCv, minimizeCv, ruleCv } from "../src/lib/cv.ts";
+import { cvAnswers, inCv, mergeCv, minimizeCv, ruleCv } from "../src/lib/cv.ts";
 import {
   alertFor,
   alertsOf,
@@ -185,4 +185,99 @@ test("CV : nationalité sans deux-points, nom en capitales, champs oubliés par 
     adresse: "14 rue Ibn Sina, Agdal, Rabat",
     nationalite: "Marocaine",
   });
+});
+
+/* CV mis en page sur deux lignes par entrée, avec une rubrique « Certifications ». */
+const TWO_LINE_CV = `KARIM ALAOUI
+Responsable des opérations
+Rabat, Maroc
+COMPÉTENCES
+Gestion de projets
+CERTIFICATIONS
+Lean Six Sigma - Yellow Belt
+(2023)
+Gestion de projet - formation
+continue (2021)
+EXPÉRIENCE PROFESSIONNELLE
+Responsable des opérations
+Société Exemple Services (fictif) | 2022 - présent
+• Pilotage d’une équipe de 18 collaborateurs.
+Chef de projet junior
+Exemple Conseil (fictif) | 2018 - 2022
+FORMATION
+Master en management et gestion
+Université Exemple, Casablanca | 2016 - 2018
+Licence en économie et gestion
+Université Exemple, Casablanca | 2013 - 2016`;
+
+const cvQuestions = (tousDiplomes) =>
+  ["degree", "school", "year", "position", "company", "autres_etudes", "autres_experiences"].map((code) =>
+    code === "autres_etudes"
+      ? { code, type: "groupe", options: tousDiplomes ? { tousDiplomes: true } : {} }
+      : { code, type: "texte" },
+  );
+
+test("a CV laid out on two lines per entry is read section by section", () => {
+  const profile = ruleCv(TWO_LINE_CV);
+  assert.deepEqual(
+    profile.experiences.map((j) => [j.poste, j.employeur, j.debut, j.fin]),
+    [
+      ["Responsable des opérations", "Société Exemple Services", 2022, null],
+      ["Chef de projet junior", "Exemple Conseil", 2018, 2022],
+    ],
+  );
+  assert.deepEqual(
+    profile.diplomes.map((d) => [d.intitule, d.etablissement, d.annee]),
+    [
+      ["Lean Six Sigma - Yellow Belt", undefined, 2023],
+      ["Gestion de projet - formation continue", undefined, 2021],
+      ["Master en management et gestion", "Université Exemple", 2018],
+      ["Licence en économie et gestion", "Université Exemple", 2016],
+    ],
+  );
+});
+
+test("version 7 lists every other diploma; earlier versions only later ones", () => {
+  const profile = ruleCv(TWO_LINE_CV);
+  const v7 = cvAnswers(profile, cvQuestions(true), 2026);
+  assert.equal(v7.degree, "Master en management et gestion");
+  assert.equal(v7.year, 2018);
+  assert.deepEqual(
+    v7.autres_etudes.map((d) => d.intitule),
+    ["Lean Six Sigma - Yellow Belt", "Gestion de projet - formation continue", "Licence en économie et gestion"],
+  );
+  // Avant la version 7 : « Autres formations suivies après ce diplôme », sans la licence.
+  const v6 = cvAnswers(profile, cvQuestions(false), 2026);
+  assert.ok(!v6.autres_etudes.some((d) => /Licence/.test(d.intitule)));
+  assert.equal(v6.autres_etudes.length, 2);
+  // Un diplôme lu deux fois n’est proposé qu’une fois.
+  const twice = { ...profile, diplomes: [...profile.diplomes, { ...profile.diplomes[3] }] };
+  assert.equal(cvAnswers(twice, cvQuestions(true), 2026).autres_etudes.length, 3);
+});
+
+test("the version 7 rubric has its own conversation question", () => {
+  const v7 = q("autres_etudes", "Autres diplômes et formations", "groupe", { tousDiplomes: true });
+  assert.match(naturalQuestion(v7), /d’autres diplômes ou formations que votre dernier diplôme/);
+});
+
+test("diplomas missed by the model are added from the rule reading, without duplicates", () => {
+  const rules = ruleCv(TWO_LINE_CV);
+  const model = {
+    diplomes: [
+      { intitule: "Master en management et gestion", etablissement: "Université Exemple, Casablanca", annee: 2018 },
+      { intitule: "Licence en économie et gestion", etablissement: "Université Exemple, Casablanca", annee: 2016 },
+    ],
+    experiences: [],
+  };
+  const merged = mergeCv(model, rules);
+  assert.deepEqual(
+    merged.diplomes.map((d) => d.intitule),
+    [
+      "Master en management et gestion",
+      "Licence en économie et gestion",
+      "Lean Six Sigma - Yellow Belt",
+      "Gestion de projet - formation continue",
+    ],
+  );
+  assert.equal(merged.diplomes[0].etablissement, "Université Exemple, Casablanca");
 });
