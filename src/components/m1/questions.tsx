@@ -45,6 +45,9 @@ const questionHelp: Record<string, string> = {
     "Facultatif : ajoutez vos autres expériences professionnelles, par exemple vos postes précédents. Cliquez sur « + » pour chacune.",
 };
 function helpFor(q: Question) {
+  // Version 7 : tous les autres diplômes et formations, sans condition de date.
+  if (q.code === "autres_etudes" && q.options.tousDiplomes)
+    return "Facultatif : ajoutez vos autres diplômes (licence, master…), certificats et formations continues, même en cours. Cliquez sur « + » pour chacun.";
   if (questionHelp[q.code]) return questionHelp[q.code];
   if (q.type === "date") return "Choisissez la date dans le calendrier.";
   if (q.type === "nombre")

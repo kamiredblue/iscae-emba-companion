@@ -7,6 +7,7 @@
  */
 import { parseDate } from "./conversation.ts";
 import { IDENTIFIER, normalizeIdentifier } from "./dossier.ts";
+import { normalizeNationality } from "./nationalite.ts";
 
 export type CvDegree = {
   intitule: string;
@@ -68,16 +69,31 @@ function splitJob(text: string): { poste: string; employeur: string } | null {
   return { poste, employeur };
 }
 
-/** « Master en finance — Université Atlas, 2016 » → diplôme, établissement, année. */
-function splitDegree(text: string, year?: number): CvDegree | null {
+/**
+ * « Master en finance — Université Atlas, 2016 » → diplôme, établissement, année.
+ * Sans mot de diplôme, un certificat ou une formation garde son intitulé entier
+ * (« Gestion de projet - formation continue »). `studies` : ligne de la rubrique
+ * Formation ou Certifications du CV, lue même sans mot-clé (« Lean Six Sigma »).
+ */
+function splitDegree(text: string, year?: number, studies = false): CvDegree | null {
   const t = clean(text.replace(YEAR, " ").replace(/\([^)]*\)/g, " "));
   const parts = t
     .split(/\s+(?:à|a|at|de l['’]|—|–|\|)\s+|\s+-\s+|,\s+/i)
     .map(clean)
     .filter(Boolean);
   if (!parts.length) return null;
-  const degreeIndex = parts.findIndex((p) => DEGREE.test(plain(p)) || CERTIFICATE.test(plain(p)));
-  if (degreeIndex < 0) return null;
+  const degreeIndex = parts.findIndex((p) => DEGREE.test(plain(p)));
+  if (degreeIndex < 0) {
+    if (!studies && !parts.some((p) => CERTIFICATE.test(plain(p)))) return null;
+    const school = parts.findIndex((p) => SCHOOL.test(plain(p)));
+    const title = parts.filter((_, i) => i !== school).join(" - ");
+    if (!title) return null;
+    return {
+      intitule: title.slice(0, 120),
+      ...(school >= 0 ? { etablissement: parts[school].slice(0, 120) } : {}),
+      ...(year ? { annee: year } : {}),
+    };
+  }
   const schoolPart = parts.find((p, i) => i !== degreeIndex && SCHOOL.test(plain(p)));
   return {
     intitule: parts[degreeIndex].slice(0, 120),
@@ -99,6 +115,24 @@ function degreeLine(p: string) {
 
 const LABEL = (name: string) =>
   new RegExp(`(?:^|\\n)\\s*${name}\\s*[:：]\\s*([^\\n]+)`, "i");
+
+/** Rubrique du CV ouverte par un titre : formation, expérience ou autre (« LANGUES »). */
+type Section = "studies" | "jobs" | "other";
+const STUDIES_TITLE = /formation|diplome|etudes|education|cursus|certific|academique/;
+const JOBS_TITLE = /experience|parcours professionnel|emplois?\b|carriere/;
+function heading(line: string): Section | null {
+  if (/\d/.test(line) || line.length > 45) return null;
+  const p = plain(line).replace(/['’]/g, " ").replace(/[\s:：.]+$/, "");
+  const upper = /\p{Lu}{3}/u.test(line) && line === line.toUpperCase();
+  // Titre en capitales (« FORMATION ») ou titre court seul (« Expérience professionnelle : »).
+  if (!upper && !/[:：]\s*$/.test(line) && !/^(formations?|dipl[oô]mes?|etudes|education|certifications?|experiences?(?: professionnelles?)?)$/.test(p))
+    return null;
+  if (JOBS_TITLE.test(p)) return "jobs";
+  if (STUDIES_TITLE.test(p)) return "studies";
+  return "other";
+}
+const hasYear = (s: string) => /\b(?:19[5-9]\d|20\d{2})\b/.test(s);
+const BULLET = /^[•·*▪●◦–—-]/;
 
 /**
  * Lecture sans modèle d’un CV en texte : en-tête (nom, téléphone, adresse…), lignes
@@ -144,7 +178,7 @@ export function ruleCv(text: string): CvProfile {
   const nationalite =
     labeled("nationalit[ée]") ??
     text.match(/nationalit[ée]\s+([\p{L}-]{4,30})/iu)?.[1];
-  if (nationalite) profile.nationalite = capitalized(clean(nationalite.split(/[,;|·]/)[0]));
+  if (nationalite) profile.nationalite = normalizeNationality(clean(nationalite.split(/[,;|·]/)[0]));
   const born = text.match(
     /n[ée]e?\s+le\s+(\d{1,2}[/.-]\d{1,2}[/.-]\d{4}|(?:1er|\d{1,2})\s+[a-zéû]+\.?\s+\d{4})/i,
   );
@@ -165,20 +199,62 @@ export function ruleCv(text: string): CvProfile {
     profile.numeroPiece = normalizeIdentifier(id[1]);
   }
 
-  // Lignes datées : expériences et diplômes.
+  // Lignes coupées par la mise en page du PDF : « Lean Six Sigma » puis « (2023) »,
+  // « Gestion de projet - formation » puis « continue (2021) ».
+  const joined: string[] = [];
   for (const line of lines) {
-    const p = plain(line);
+    const prev = joined[joined.length - 1];
+    if (
+      prev !== undefined &&
+      !hasYear(prev) &&
+      !heading(prev) &&
+      hasYear(line) &&
+      (/^\(?\s*(?:19[5-9]\d|20\d{2})\s*\)?\.?$/.test(line) || /^\p{Ll}/u.test(line))
+    )
+      joined[joined.length - 1] = prev + " " + line;
+    else joined.push(line);
+  }
+
+  // Lignes datées : expériences et diplômes, selon la rubrique du CV.
+  let section: Section | null = null;
+  /** Ligne sans date juste avant : intitulé d’un poste ou d’un diplôme écrit au-dessus. */
+  let title: string | null = null;
+  for (const line of joined) {
+    const h = heading(line);
+    if (h) {
+      section = h;
+      title = null;
+      continue;
+    }
     const range = line.match(RANGE);
     const since = !range && line.match(SINCE);
-    if (range || since) {
-      const rest = clean(line.replace(range ? range[0] : (since as RegExpMatchArray)[0], " "));
-      if (degreeLine(plain(rest))) {
+    const years = line.match(YEAR);
+    if (!range && !since && years?.length !== 1) {
+      title = !years && !BULLET.test(line) && line.length <= 90 && line.split(" ").length <= 10 ? line : null;
+      continue;
+    }
+    const dated = range ? range[0] : since ? since[0] : "";
+    const rest = clean(dated ? line.replace(dated, " ") : line);
+    const restPlain = plain(rest);
+    const studies = section === "studies";
+    // « Master en finance » puis « Université X | 2016 - 2018 » ; « Responsable des
+    // opérations » puis « Société X | 2022 - présent ».
+    let text = rest;
+    if (title && !/\b(chez|at|aupres de)\b|@/.test(restPlain) && !DEGREE.test(restPlain)) {
+      if (studies || DEGREE.test(plain(title))) text = clean(title) + " — " + rest;
+      else if (dated && section !== "other" && !splitJob(rest)) text = clean(title) + " — " + rest;
+    }
+    title = null;
+    const p = plain(text);
+    if (dated) {
+      if (studies || degreeLine(p)) {
         const end = range ? Number(range[2]) || undefined : undefined;
-        const degree = splitDegree(rest, end);
+        const degree = splitDegree(text, end, studies);
         if (degree) profile.diplomes.push(degree);
         continue;
       }
-      const job = splitJob(rest);
+      if (section === "other") continue;
+      const job = splitJob(text);
       if (!job) continue;
       const debut = Number(range ? range[1] : (since as RegExpMatchArray)[1]);
       const finText = range ? plain(range[2]).replace(/['’]/g, " ").trim() : "";
@@ -186,9 +262,8 @@ export function ruleCv(text: string): CvProfile {
       profile.experiences.push({ ...job, debut, fin });
       continue;
     }
-    const years = line.match(YEAR);
-    if (years?.length === 1 && (DEGREE.test(p) || CERTIFICATE.test(p))) {
-      const degree = splitDegree(line, Number(years[0]));
+    if (studies || DEGREE.test(p) || CERTIFICATE.test(p)) {
+      const degree = splitDegree(text, Number((years as RegExpMatchArray)[0]), studies);
       if (degree) profile.diplomes.push(degree);
     }
   }
@@ -199,10 +274,12 @@ export function ruleCv(text: string): CvProfile {
 const isDegree = (d: CvDegree) =>
   DEGREE.test(plain(d.intitule)) && !CERTIFICATE.test(plain(d.intitule));
 
-type Field = { code: string; type: string; options?: { champs?: { code: string }[] } };
+type Field = {
+  code: string;
+  type: string;
+  options?: { champs?: { code: string }[]; tousDiplomes?: boolean };
+};
 
-/** « marocaine » → « Marocaine ». */
-const capitalized = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** Nom écrit en capitales dans le CV : « EL AMRANI » → « El Amrani ». */
 export const nameCase = (s: string | undefined) =>
   s && s === s.toUpperCase() && /\p{Lu}{2}/u.test(s)
@@ -211,10 +288,18 @@ export const nameCase = (s: string | undefined) =>
 
 /**
  * Profil lu par le modèle, complété par la lecture par règles pour les champs
- * simples que le modèle a laissés vides (adresse, nationalité…).
+ * simples que le modèle a laissés vides (adresse, nationalité…) et pour les
+ * diplômes ou certificats qu’il a oubliés (rubrique « Certifications », par exemple).
  */
 export function mergeCv(model: CvProfile, rules: CvProfile): CvProfile {
   const merged = { ...model };
+  const key = (d: CvDegree) => plain(d.intitule).replace(/[^a-z0-9]/g, "");
+  const known = model.diplomes.map(key);
+  const missed = rules.diplomes.filter((d) => {
+    const k = key(d);
+    return k.length >= 4 && !known.some((m) => m.includes(k) || k.includes(m));
+  });
+  if (missed.length) merged.diplomes = [...model.diplomes, ...missed];
   for (const k of ["prenom", "nom", "telephone", "adresse", "nationalite", "naissance"] as const)
     if (!merged[k] && rules[k]) merged[k] = rules[k];
   if (!merged.typePiece && rules.typePiece && rules.numeroPiece) {
@@ -242,7 +327,7 @@ export function cvAnswers(
   put("nom", nameCase(profile.nom));
   put("telephone", profile.telephone);
   put("adresse", profile.adresse);
-  put("nationalite", profile.nationalite && capitalized(profile.nationalite));
+  put("nationalite", profile.nationalite && normalizeNationality(profile.nationalite));
   put("naissance", profile.naissance);
   if (profile.typePiece && profile.numeroPiece && has("type_piece_identite")) {
     put("type_piece_identite", profile.typePiece);
@@ -257,13 +342,23 @@ export function cvAnswers(
     put("school", main.etablissement);
     put("year", main.annee);
   }
-  const later = profile.diplomes.filter(
-    (d) =>
-      d !== main &&
-      (!isDegree(d) || (main?.annee !== undefined && (d.annee ?? 0) > main.annee)),
-  );
-  if (later.length && has("autres_etudes"))
-    values.autres_etudes = later.slice(0, 10).map((d) => ({
+  // Autres diplômes et formations. Version 7 (« Autres diplômes et formations ») : tous,
+  // sans condition de date. Avant : seulement les certificats et les diplômes obtenus
+  // après le dernier diplôme (« Autres formations suivies après ce diplôme »).
+  const autres = questions.find((q) => q.code === "autres_etudes");
+  const seen = new Set(main ? [plain(main.intitule)] : []);
+  const otherDegrees = profile.diplomes.filter((d) => {
+    const key = plain(d.intitule);
+    if (d === main || seen.has(key)) return false;
+    seen.add(key);
+    return (
+      autres?.options?.tousDiplomes === true ||
+      !isDegree(d) ||
+      (main?.annee !== undefined && (d.annee ?? 0) > main.annee)
+    );
+  });
+  if (otherDegrees.length && autres)
+    values.autres_etudes = otherDegrees.slice(0, 10).map((d) => ({
       intitule: d.intitule,
       etablissement: d.etablissement ?? "",
       annee: d.annee ?? null,

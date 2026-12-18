@@ -9,6 +9,7 @@
  */
 import type { Question } from "./m1-types.ts";
 import { IDENTIFIER, labelFor, normalizeIdentifier } from "./dossier.ts";
+import { nationalityOf } from "./nationalite.ts";
 
 export type ConvQuestion = Pick<
   Question,
@@ -236,6 +237,11 @@ export function directAnswer(
       if ((q.options.maxLength ?? 0) >= 1000)
         return count >= 3 ? { value: raw.slice(0, max) } : null;
       if (isYes(raw) || isNo(raw) || isSkip(raw)) return null;
+      // « je suis marocain », « j’ai la nationalité marocaine » → « Marocaine ».
+      if (/nationalit/.test(plain(q.code + " " + q.libelle)) && !NONE.test(t)) {
+        const nationality = nationalityOf(raw);
+        if (nationality) return { value: nationality };
+      }
       const value = raw
         .replace(LEAD, "")
         .replace(/[\s.!…]+$/u, "")
@@ -258,6 +264,10 @@ export function directAnswer(
 /* ---------- Formulation des questions ---------- */
 
 const PHRASES: [RegExp, string][] = [
+  [
+    /^autres diplomes/,
+    "Avez-vous d’autres diplômes ou formations que votre dernier diplôme (licence, master, certificat, formation continue) ? Si oui, citez-les tous avec l’établissement et l’année.",
+  ],
   [
     /^autres formations/,
     "Avez-vous suivi d’autres formations après ce diplôme (autre diplôme, certificat, formation continue) ? Si oui, citez-les toutes avec l’établissement et l’année.",

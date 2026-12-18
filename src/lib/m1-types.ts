@@ -65,6 +65,12 @@ export type Question = {
      * catégorie indiquée (par exemple la motivation écrite OU la lettre en PDF).
      */
     ouPiece?: string;
+    /**
+     * Rubrique « autres diplômes et formations » (version 7) : tous les autres
+     * diplômes et formations, sans condition de date. Avant la version 7, seuls ceux
+     * obtenus après le dernier diplôme y figuraient.
+     */
+    tousDiplomes?: boolean;
   };
   ordre: number;
 };

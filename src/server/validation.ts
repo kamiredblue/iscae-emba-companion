@@ -18,6 +18,7 @@ function groupFieldSchema(f: GroupField) {
 }
 import { ensure } from "./errors.ts";
 import { IDENTIFIER, normalizeIdentifier } from "../lib/dossier.ts";
+import { normalizeNationality } from "../lib/nationalite.ts";
 import {
   coherenceProblem,
   coherenceSources,
@@ -25,6 +26,9 @@ import {
   todayIso,
 } from "../lib/controles.ts";
 export const uuid = z.uuid();
+/** Question de nationalité, par son code ou son libellé. */
+const isNationality = (q: Question) =>
+  q.code === "nationalite" || /^nationalit/i.test(q.libelle.normalize("NFD").replace(/[̀-ͯ]/g, ""));
 export const revision = z.number().int().min(0);
 export const answersSchema = z
   .object({
@@ -95,6 +99,9 @@ export function validatedAnswers(
       );
       value = normalizeIdentifier(value as string);
     }
+    // Nationalité : « marocain » ou « je suis marocain » est enregistré « Marocaine ».
+    if (q.type === "texte" && isNationality(q) && typeof value === "string")
+      value = normalizeNationality(value);
     // Téléphone : espaces superflus retirés (« 06  12 34 » → « 06 12 34 »).
     if (o.format === "telephone" && typeof value === "string")
       value = value.trim().replace(/\s+/g, " ");
