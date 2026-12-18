@@ -326,6 +326,37 @@ const categoriesV6 = categoriesV5.map((c) =>
       ? ["motivation", "Lettre de motivation", false]
       : c,
 );
+/*
+ * Version 7 (décembre 2026) : « Autres diplômes et formations » remplace « Autres
+ * formations suivies après ce diplôme ». La rubrique reçoit tous les autres diplômes
+ * (une licence avant le master, par exemple), certificats et formations continues,
+ * sans condition de date, comme le dossier de candidature de l’ISCAE. Règle
+ * proposée, à valider par l’ISCAE.
+ */
+const questionsV7 = questionsV6.map((q) =>
+  q[0] === "autres_etudes"
+    ? [
+        q[0],
+        "Autres diplômes et formations",
+        ...q.slice(2, 5),
+        {
+          ...q[5],
+          tousDiplomes: true,
+          element: "Diplôme ou formation",
+          ajout: "Ajouter un diplôme ou une formation",
+          champs: q[5].champs.map((f) =>
+            f.code === "intitule"
+              ? {
+                  ...f,
+                  libelle: "Diplôme, certificat ou formation",
+                  aide: "Le nom du diplôme ou de la formation. Exemples : « Licence en économie », « Certificat en gestion de projet (PMP) ».",
+                }
+              : f,
+          ),
+        },
+      ]
+    : q,
+);
 /** Valeurs d’une catégorie de pièce pour l’insertion : code, libellé, obligatoire, plusieurs fichiers. */
 const categoryRow = (q) => [q[0], q[1], q[2], q[3] === true];
 
@@ -506,6 +537,12 @@ try {
       questions: questionsV6,
       categories: categoriesV6,
       summary: "plusieurs attestations de travail, motivation écrite ou lettre jointe",
+    },
+    {
+      marker: "code='autres_etudes' AND options->>'tousDiplomes'='true'",
+      questions: questionsV7,
+      categories: categoriesV6,
+      summary: "autres diplômes et formations, sans condition de date",
     },
   ];
   for (const version of versions) {
